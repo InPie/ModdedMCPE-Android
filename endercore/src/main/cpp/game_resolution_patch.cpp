@@ -3,11 +3,13 @@
 // by the same factor, so they land where the game drew things. The sizes and DPI that the game asks
 // Java for are shrunk by AgentMainActivity.
 
+#include <EGL/egl.h>
 #include <android/input.h>
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 #include "include/xhook.h"
@@ -20,8 +22,12 @@ static const char* const GAME_LIBRARY = ".*libminecraftpe\\.so$";
 
 // Share of the window size the game draws at, 1 at full resolution
 static float g_scale = 1.0f;
+// Size of the window buffers, no limit until the game asks for them
+static int32_t g_buffersWidth = INT_MAX;
+static int32_t g_buffersHeight = INT_MAX;
 
 static int32_t (*real_ANativeWindow_setBuffersGeometry)(ANativeWindow*, int32_t, int32_t, int32_t) = nullptr;
+static EGLBoolean (*real_eglQuerySurface)(EGLDisplay, EGLSurface, EGLint, EGLint*) = nullptr;
 static float (*real_AMotionEvent_getX)(const AInputEvent*, size_t) = nullptr;
 static float (*real_AMotionEvent_getY)(const AInputEvent*, size_t) = nullptr;
 static float (*real_AMotionEvent_getRawX)(const AInputEvent*, size_t) = nullptr;
@@ -46,10 +52,22 @@ static int32_t scaledSetBuffersGeometry(ANativeWindow* window, int32_t width, in
         width = ANativeWindow_getWidth(window);
         height = ANativeWindow_getHeight(window);
     }
-    int32_t scaledWidth = std::max(1, scaled(width));
-    int32_t scaledHeight = std::max(1, scaled(height));
-    LOGD("Window buffers %dx%d for a window of %dx%d", scaledWidth, scaledHeight, width, height);
-    return real_ANativeWindow_setBuffersGeometry(window, scaledWidth, scaledHeight, format);
+    g_buffersWidth = std::max(1, scaled(width));
+    g_buffersHeight = std::max(1, scaled(height));
+    LOGD("Window buffers %dx%d for a window of %dx%d", g_buffersWidth, g_buffersHeight, width, height);
+    return real_ANativeWindow_setBuffersGeometry(window, g_buffersWidth, g_buffersHeight, format);
+}
+
+// The game draws for the size of its surface. Some graphics drivers give the size of the window here, and
+// some the size the surface was created with. 0.10+ creates it before asking for the buffers.
+static EGLBoolean scaledQuerySurface(EGLDisplay display, EGLSurface surface, EGLint attribute, EGLint* value) {
+    EGLBoolean result = real_eglQuerySurface(display, surface, attribute, value);
+    if (result == EGL_TRUE && attribute == EGL_WIDTH) {
+        *value = std::min(*value, g_buffersWidth);
+    } else if (result == EGL_TRUE && attribute == EGL_HEIGHT) {
+        *value = std::min(*value, g_buffersHeight);
+    }
+    return result;
 }
 
 // Touch positions come in window pixels, and the game gets them in its own
@@ -111,6 +129,8 @@ static void hook(const char* symbol, void* replacement, void** original) {
 void game_resolution_patch_register_hooks() {
     hook("ANativeWindow_setBuffersGeometry", reinterpret_cast<void*>(scaledSetBuffersGeometry),
          reinterpret_cast<void**>(&real_ANativeWindow_setBuffersGeometry));
+    hook("eglQuerySurface", reinterpret_cast<void*>(scaledQuerySurface),
+         reinterpret_cast<void**>(&real_eglQuerySurface));
     hook("AMotionEvent_getX", reinterpret_cast<void*>(scaledGetX),
          reinterpret_cast<void**>(&real_AMotionEvent_getX));
     hook("AMotionEvent_getY", reinterpret_cast<void*>(scaledGetY),
