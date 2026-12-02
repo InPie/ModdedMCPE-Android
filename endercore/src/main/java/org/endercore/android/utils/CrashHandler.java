@@ -5,6 +5,8 @@ import android.content.Intent;
 import android.os.Build;
 import android.util.Log;
 
+import org.endercore.android.interf.IFileEnvironment;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -18,6 +20,8 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
     private Context context;
     private Thread.UncaughtExceptionHandler defaultHandler;
     private Class<?> fatalActivityClass;
+    // Only in the game process. Crashes are written into it, and the launcher shows them once the process is gone.
+    private volatile File gameSession;
 
     private CrashHandler() {}
 
@@ -36,9 +40,31 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
         Log.d(TAG, "Java crash handler initialized");
     }
 
-    public void initNative() {
+    public void startGameSession(IFileEnvironment fileEnvironment, String gameVersion) {
         try {
-            if (initNative(context.getPackageName(), fatalActivityClass.getName())) {
+            gameSession = new GameSessions(new File(fileEnvironment.getGameSessionsDirPath())).start(
+                    android.os.Process.myPid(), getProcessName(), fileEnvironment.getActiveWorkspaceId(), gameVersion);
+        } catch (IOException e) {
+            Log.e(TAG, "Failed to start the game session", e);
+        }
+    }
+
+    // The launcher doesn't look into the end of a process that closed its session
+    public void endGameSession() {
+        File session = gameSession;
+        if (session != null && !session.delete()) {
+            Log.w(TAG, "Failed to delete " + session);
+        }
+    }
+
+    public void initNative() {
+        File session = gameSession;
+        if (session == null) {
+            Log.e(TAG, "Native crash handler has no game session to write to");
+            return;
+        }
+        try {
+            if (initNative(session.getAbsolutePath())) {
                 Log.d(TAG, "Native crash handler is ready");
             } else {
                 Log.e(TAG, "Native crash handler failed to initialize");
@@ -50,33 +76,43 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
 
     @Override
     public void uncaughtException(Thread t, Throwable e) {
-        handleException(e);
-        if (defaultHandler != null) {
+        boolean reported = report(e);
+        // Before Android 9 the system shows its own window about every crash, on top of the launcher's
+        if (reported && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            Log.e(TAG, "Uncaught exception in thread " + t.getName(), e);
+        } else if (defaultHandler != null) {
             defaultHandler.uncaughtException(t, e);
-        } else {
-            android.os.Process.killProcess(android.os.Process.myPid());
-            System.exit(1);
         }
+        android.os.Process.killProcess(android.os.Process.myPid());
+        System.exit(1);
     }
 
-    public void handleException(Throwable e) {
-        if (e == null) return;
-
+    // Returns whether the player will see the report
+    private boolean report(Throwable e) {
         StringWriter sw = new StringWriter();
         PrintWriter pw = new PrintWriter(sw);
         e.printStackTrace(pw);
         String stackTrace = sw.toString();
 
-        startFatalActivity(stackTrace);
+        File session = gameSession;
+        if (session != null) {
+            try {
+                GameSessions.appendReport(session, stackTrace);
+                return true;
+            } catch (IOException ioException) {
+                Log.e(TAG, "Failed to write the crash into the game session", ioException);
+            }
+        }
+        return startFatalActivity(stackTrace);
     }
 
-    public void startFatalActivity(String message) {
+    private boolean startFatalActivity(String message) {
         try {
             String processName = getProcessName();
             // Don't restart FatalActivity from its own process
             if (processName.endsWith(CRASH_PROCESS_SUFFIX)) {
                 Log.e(TAG, "Crash in the crash screen process: " + message);
-                return;
+                return false;
             }
             String fullMessage = "Process: " + processName + "\n\n" + message;
 
@@ -85,8 +121,10 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
             intent.putExtra("FATAL_MESSAGES", fullMessage);
             LaunchContext.addToIntent(intent);
             context.startActivity(intent);
+            return true;
         } catch (Exception e) {
             Log.e(TAG, "Failed to start FatalActivity", e);
+            return false;
         }
     }
 
@@ -101,11 +139,5 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
         }
     }
 
-    public static void onNativeCrash(String reason, String stackTrace) {
-        Log.e(TAG, "Native crash detected: " + reason);
-        Log.e(TAG, stackTrace);
-        getInstance().startFatalActivity("Native Crash: " + reason + "\n\n" + stackTrace);
-    }
-
-    private native boolean initNative(String packageName, String activityName);
+    private native boolean initNative(String sessionPath);
 }

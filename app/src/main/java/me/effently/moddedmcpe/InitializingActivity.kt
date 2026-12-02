@@ -12,6 +12,7 @@ import org.endercore.android.exception.LauncherException
 import org.endercore.android.interf.implemented.InitializationListener
 import org.endercore.android.operator.instance.InstanceOperator
 import org.endercore.android.operator.instance.model.GameResolution
+import org.endercore.android.utils.CrashHandler
 import org.endercore.android.utils.LaunchContext
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -75,6 +76,7 @@ class InitializingActivity : AppCompatActivity() {
     }
 
     fun startFatalActivity(exception: LauncherException) {
+        CrashHandler.getInstance().endGameSession()
         val writer = StringWriter()
         val printWriter = PrintWriter(writer)
         exception.printStackTrace(printWriter)

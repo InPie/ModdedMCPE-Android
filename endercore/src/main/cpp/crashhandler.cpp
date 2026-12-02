@@ -1,401 +1,443 @@
-#include <unwind.h>
-#include <iomanip>
-#include <sstream>
-#include <cxxabi.h>
-#include <pthread.h>
-#include <sys/prctl.h>
-#include <jni.h>
-#include <android/log.h>
-#include <dlfcn.h>
-#include <signal.h>
-#include <ucontext.h>
+// Report of a native crash of the game. On a fatal signal the handler writes it into the file of the game
+// session, which the launcher reads once the process is gone. Then the handlers of the system and of the
+// game (1.0+ have breakpad) take their own dumps.
+
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
 #include <cstring>
-#include <string>
+
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <jni.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#include <android/api-level.h>
+#include <android/log.h>
+
+#include "include/xhook.h"
 
 #define LOG_TAG "EnderCore-CrashHandler-Native"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-extern JavaVM *g_jvm;
-extern jclass g_crashHandlerClass;
-extern jmethodID g_onNativeCrashMethod;
+// Defined in endercore.cpp
+bool runs_in_native_bridge();
 
-// ======== start crash handler ========
-static volatile sig_atomic_t g_handlingCrash = 0;
-
-struct BacktraceState {
-	void** current;
-	void** end;
-};
-
-static _Unwind_Reason_Code unwind_callback(struct _Unwind_Context* context, void* arg) {
-	BacktraceState* state = static_cast<BacktraceState*>(arg);
-	uintptr_t pc = _Unwind_GetIP(context);
-
-	if (pc == 0) {
-		return _URC_NO_REASON;
-	}
-
-	if (state->current == state->end) {
-		return _URC_END_OF_STACK;
-	}
-
-	*state->current++ = reinterpret_cast<void*>(pc);
-	return _URC_NO_REASON;
+// libunwind of the NDK, which comes without its header. Registers have their DWARF numbers there.
+extern "C" {
+int unw_getcontext(void* context);
+int unw_init_local(void* cursor, void* context);
+int unw_get_reg(void* cursor, int number, uintptr_t* value);
+int unw_set_reg(void* cursor, int number, uintptr_t value);
+int unw_step(void* cursor);
 }
 
-static std::string demangle(const char* name) {
-	if (name == nullptr) {
-		return "";
-	}
+namespace {
 
-	int status = 0;
-	char* demangled = abi::__cxa_demangle(name, nullptr, nullptr, &status);
+// UNW_REG_IP
+constexpr int kInstructionPointer = -1;
+// In 64-bit words. The largest cursor and context of libunwind take about a third of it.
+constexpr size_t kUnwindBufferSize = 256;
 
-	if (status == 0 && demangled != nullptr) {
-		std::string result(demangled);
-		free(demangled);
-		return result;
-	}
+constexpr int kSignals[] = {SIGSEGV, SIGABRT, SIGFPE, SIGILL, SIGBUS, SIGTRAP, SIGSYS};
+constexpr size_t kSignalCount = sizeof(kSignals) / sizeof(kSignals[0]);
+constexpr size_t kMaxFrames = 64;
+constexpr size_t kAddressDigits = sizeof(uintptr_t) * 2;
+// PR_GET_NAME fills 16 bytes
+constexpr size_t kThreadNameSize = 16;
+// Limit for the report and the dumps of the system and the game together
+constexpr unsigned kCrashSeconds = 20;
 
-	if (demangled != nullptr) {
-		free(demangled);
-	}
-
-	return name;
-}
-
-static std::string capture_backtrace() {
-	const size_t max_frames = 64;
-	void* buffer[max_frames];
-
-	BacktraceState state = { buffer, buffer + max_frames };
-	_Unwind_Backtrace(unwind_callback, &state);
-
-	size_t count = state.current - buffer;
-	std::ostringstream oss;
-
-	char thread_name[16] = "unknown";
-	prctl(PR_GET_NAME, reinterpret_cast<unsigned long>(thread_name), 0, 0, 0);
-
-	uintptr_t threadId = static_cast<uintptr_t>(
-        static_cast<unsigned long>(pthread_self())
-    );
-
-    oss << "Thread: " << thread_name
-        << " (0x" << std::hex << threadId << ")\n";
-
-	// Skip internal crash handler frames (libendercore.so)
-	size_t start_frame = 0;
-
-	for (size_t i = 0; i < count; ++i) {
-		Dl_info info;
-
-		if (dladdr(buffer[i], &info) && info.dli_fname &&
-		    strstr(info.dli_fname, "libendercore.so")) {
-			start_frame = i + 1;
-		} else if (start_frame > 0) {
-			break;
-		}
-	}
-
-	for (size_t i = start_frame; i < count; ++i) {
-		void* addr = buffer[i];
-		Dl_info info;
-
-		oss << "#"
-		    << std::dec << std::setw(2) << std::setfill('0')
-		    << (i - start_frame)
-		    << " pc ";
-
-		if (dladdr(addr, &info) && info.dli_fname) {
-			const char* libname = strrchr(info.dli_fname, '/');
-			libname = libname ? libname + 1 : info.dli_fname;
-
-			uintptr_t rel_pc =
-			    reinterpret_cast<uintptr_t>(addr) -
-			    reinterpret_cast<uintptr_t>(info.dli_fbase);
-
-			oss << std::hex << rel_pc << " " << libname;
-
-			if (info.dli_sname) {
-				uintptr_t symbol_offset =
-				    reinterpret_cast<uintptr_t>(addr) -
-				    reinterpret_cast<uintptr_t>(info.dli_saddr);
-
-				oss << " (" << demangle(info.dli_sname)
-				    << "+0x" << std::hex << symbol_offset << ")";
-			}
-
-			oss << "\n";
-		} else {
-			oss << "0x"
-			    << std::hex << std::setw(8) << std::setfill('0')
-			    << reinterpret_cast<uintptr_t>(addr)
-			    << " unknown\n";
-		}
-	}
-
-	return oss.str();
-}
-
-static void startFatalActivity(const char* message, const char* stackTrace) {
-	if (g_jvm == nullptr) {
-		LOGE("Cannot report native crash: JavaVM is null");
-		return;
-	}
-
-	JNIEnv* env = nullptr;
-	bool attached = false;
-
-	jint envResult = g_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
-
-	if (envResult == JNI_EDETACHED) {
-		if (g_jvm->AttachCurrentThread(&env, nullptr) != 0) {
-			LOGE("Failed to attach current thread for crash reporting");
-			return;
-		}
-
-		attached = true;
-	} else if (envResult != JNI_OK) {
-		LOGE("Failed to get JNI environment for crash reporting");
-		return;
-	}
-
-	if (env == nullptr || g_crashHandlerClass == nullptr || g_onNativeCrashMethod == nullptr) {
-		LOGE("CrashHandler is not initialized");
-		goto cleanup;
-	}
-
-	{
-		jstring reason = env->NewStringUTF(message ? message : "");
-		jstring trace = env->NewStringUTF(stackTrace ? stackTrace : "");
-
-		if (reason == nullptr || trace == nullptr) {
-			LOGE("Failed to allocate crash report strings");
-
-			if (env->ExceptionCheck()) {
-				env->ExceptionClear();
-			}
-
-			if (reason != nullptr) {
-				env->DeleteLocalRef(reason);
-			}
-
-			if (trace != nullptr) {
-				env->DeleteLocalRef(trace);
-			}
-
-			goto cleanup;
-		}
-
-		env->CallStaticVoidMethod(g_crashHandlerClass, g_onNativeCrashMethod, reason, trace);
-
-		if (env->ExceptionCheck()) {
-			LOGE("Exception while reporting native crash");
-			env->ExceptionClear();
-		}
-
-		env->DeleteLocalRef(reason);
-		env->DeleteLocalRef(trace);
-	}
-
-cleanup:
-	if (attached) {
-		g_jvm->DetachCurrentThread();
-	}
-}
-
-static const char* signalName(int signum) {
-	switch (signum) {
-		case SIGSEGV: return "SIGSEGV";
-		case SIGABRT: return "SIGABRT";
-		case SIGFPE:  return "SIGFPE";
-		case SIGILL:  return "SIGILL";
-		case SIGBUS:  return "SIGBUS";
-		case SIGTRAP: return "SIGTRAP";
-		default:      return "UNKNOWN";
-	}
-}
-
-template <typename T>
-static void dumpReg(std::ostringstream& out, const char* name, T value, int width) {
-	out << std::left << std::setw(5) << std::setfill(' ') << name
-	    << ": 0x"
-	    << std::right << std::hex << std::setw(width) << std::setfill('0')
-	    << static_cast<uint64_t>(value);
-}
-
-static void endReg(std::ostringstream& out, size_t index) {
-	out << (index % 2 ? "\n" : "    ");
-}
-
-static void dumpRegisters(std::ostringstream& out, ucontext_t* uc) {
-	out << "Registers:\n";
-
-	if (uc == nullptr) {
-		out << "ucontext is null\n";
-		return;
-	}
-
-#if defined(__arm__)
-	struct Reg {
-		const char* name;
-		uint32_t value;
-	};
-
-	const Reg regs[] = {
-		{ "r0",   uc->uc_mcontext.arm_r0   },
-		{ "r1",   uc->uc_mcontext.arm_r1   },
-		{ "r2",   uc->uc_mcontext.arm_r2   },
-		{ "r3",   uc->uc_mcontext.arm_r3   },
-		{ "r4",   uc->uc_mcontext.arm_r4   },
-		{ "r5",   uc->uc_mcontext.arm_r5   },
-		{ "r6",   uc->uc_mcontext.arm_r6   },
-		{ "r7",   uc->uc_mcontext.arm_r7   },
-		{ "r8",   uc->uc_mcontext.arm_r8   },
-		{ "r9",   uc->uc_mcontext.arm_r9   },
-		{ "r10",  uc->uc_mcontext.arm_r10  },
-		{ "fp",   uc->uc_mcontext.arm_fp   },
-		{ "ip",   uc->uc_mcontext.arm_ip   },
-		{ "sp",   uc->uc_mcontext.arm_sp   },
-		{ "lr",   uc->uc_mcontext.arm_lr   },
-		{ "pc",   uc->uc_mcontext.arm_pc   },
-		{ "cpsr", uc->uc_mcontext.arm_cpsr }
-	};
-
-	const size_t regCount = sizeof(regs) / sizeof(regs[0]);
-
-	for (size_t i = 0; i < regCount; ++i) {
-		dumpReg(out, regs[i].name, regs[i].value, 8);
-		endReg(out, i);
-	}
-
-#elif defined(__aarch64__)
-	for (size_t i = 0; i < 31; ++i) {
-		char name[8];
-		snprintf(name, sizeof(name), "x%zu", i);
-
-		dumpReg(out, name, uc->uc_mcontext.regs[i], 16);
-		endReg(out, i);
-	}
-
-	dumpReg(out, "sp", uc->uc_mcontext.sp, 16);
-	out << "    ";
-	dumpReg(out, "pc", uc->uc_mcontext.pc, 16);
-	out << "\n";
-
-	dumpReg(out, "pstate", uc->uc_mcontext.pstate, 16);
-	out << "\n";
-#else
-	out << "Unsupported architecture\n";
-#endif
-}
-
-static void resetSignalAndRaise(int signum) {
-	signal(signum, SIG_DFL);
-	raise(signum);
-}
-
-static void native_signal_handler(int signum, siginfo_t* info, void* reserved) {
-	if (g_handlingCrash) {
-		resetSignalAndRaise(signum);
-		return;
-	}
-
-	g_handlingCrash = 1;
-
-	const char* signame = signalName(signum);
-	ucontext_t* uc = static_cast<ucontext_t*>(reserved);
-
-	std::ostringstream report;
-
-	report << "Signal " << signum << " (" << signame << "), Code "
-	       << (info ? info->si_code : 0)
-	       << " at address "
-	       << (info ? info->si_addr : nullptr)
-	       << "\n";
-
-    uintptr_t pc = 0;
-#if defined(__arm__)
-    pc = uc->uc_mcontext.arm_pc;
-#elif defined(__aarch64__)
-    pc = uc->uc_mcontext.pc;
-#endif
-
-    Dl_info dlinfo;
-    if (pc != 0 && dladdr((void*)pc, &dlinfo) && dlinfo.dli_fname) {
-        const char* libname = strrchr(dlinfo.dli_fname, '/');
-        libname = libname ? libname + 1 : dlinfo.dli_fname;
-        uintptr_t rel_pc = pc - (uintptr_t)dlinfo.dli_fbase;
-        report << "Crash at " << libname << " + 0x" << std::hex << rel_pc << "\n";
+// Formats text into a fixed buffer and writes it out with write(2). Everything the signal handler calls is
+// like that: no allocation, no stdio, no JNI.
+class ReportWriter {
+public:
+    bool open(const char* path) {
+        fd_ = ::open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
+        return isOpen();
     }
 
-    report << "\n";
-	dumpRegisters(report, uc);
+    bool isOpen() const { return fd_ >= 0; }
 
-	LOGE("FATAL NATIVE CRASH: %s", signame);
+    ReportWriter& text(const char* value) {
+        while (*value != '\0') {
+            put(*value++);
+        }
+        return *this;
+    }
 
-	std::string trace = capture_backtrace();
-	startFatalActivity(report.str().c_str(), trace.c_str());
+    ReportWriter& decimal(long long value, size_t width = 0) {
+        char digits[20];
+        size_t count = 0;
+        unsigned long long magnitude = value < 0 ? 0ULL - static_cast<unsigned long long>(value)
+                                                 : static_cast<unsigned long long>(value);
+        do {
+            digits[count++] = static_cast<char>('0' + magnitude % 10);
+            magnitude /= 10;
+        } while (magnitude != 0);
+        if (value < 0) {
+            put('-');
+        }
+        putReversed(digits, count, width);
+        return *this;
+    }
 
-	resetSignalAndRaise(signum);
+    ReportWriter& hex(uintptr_t value, size_t width = 0) {
+        char digits[kAddressDigits];
+        size_t count = 0;
+        do {
+            digits[count++] = "0123456789abcdef"[value & 0xf];
+            value >>= 4;
+        } while (value != 0);
+        putReversed(digits, count, width);
+        return *this;
+    }
+
+    void flush() {
+        size_t written = 0;
+        while (written < length_) {
+            ssize_t result = write(fd_, buffer_ + written, length_ - written);
+            if (result < 0 && errno == EINTR) {
+                continue;
+            }
+            if (result <= 0) {
+                break;
+            }
+            written += static_cast<size_t>(result);
+        }
+        length_ = 0;
+    }
+
+private:
+    void put(char c) {
+        if (length_ == sizeof(buffer_)) {
+            flush();
+        }
+        buffer_[length_++] = c;
+    }
+
+    // The digits are padded with zeros to the width
+    void putReversed(const char* digits, size_t count, size_t width) {
+        for (size_t i = count; i < width; ++i) {
+            put('0');
+        }
+        while (count > 0) {
+            put(digits[--count]);
+        }
+    }
+
+    int fd_ = -1;
+    char buffer_[256];
+    size_t length_ = 0;
+};
+
+// The handlers from before this library changed anything
+struct sigaction g_systemActions[kSignalCount];
+// The handlers of the game, SIG_DFL where it has none
+struct sigaction g_gameActions[kSignalCount];
+// The SIGSEGV handler of xhook
+struct sigaction g_xhookAction;
+bool g_callsSystem = false;
+bool g_callsGame = false;
+
+// Static because signal stacks are small
+ReportWriter g_report;
+// Set by the first thread that crashes
+std::atomic<bool> g_crashed{false};
+
+// kSignalCount if the signal isn't handled here
+size_t indexOf(int signal) {
+    size_t index = 0;
+    while (index < kSignalCount && kSignals[index] != signal) {
+        ++index;
+    }
+    return index;
+}
+
+const char* signalName(int signal) {
+    switch (signal) {
+        case SIGSEGV: return "SIGSEGV";
+        case SIGABRT: return "SIGABRT";
+        case SIGFPE: return "SIGFPE";
+        case SIGILL: return "SIGILL";
+        case SIGBUS: return "SIGBUS";
+        case SIGTRAP: return "SIGTRAP";
+        case SIGSYS: return "SIGSYS";
+        default: return "?";
+    }
+}
+
+// General registers in the order of their DWARF numbers
+#if defined(__aarch64__)
+const char* const kRegisterNames[] = {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+                                      "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21",
+                                      "x22", "x23", "x24", "x25", "x26", "x27", "x28", "fp", "lr", "sp"};
+#elif defined(__arm__)
+const char* const kRegisterNames[] = {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "fp",
+                                      "ip", "sp", "lr"};
+#elif defined(__x86_64__)
+const char* const kRegisterNames[] = {"rax", "rdx", "rcx", "rbx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10",
+                                      "r11", "r12", "r13", "r14", "r15"};
+constexpr int kRegisterIndexes[] = {REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI, REG_RDI, REG_RBP, REG_RSP,
+                                    REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
+#elif defined(__i386__)
+const char* const kRegisterNames[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+constexpr int kRegisterIndexes[] = {REG_EAX, REG_ECX, REG_EDX, REG_EBX, REG_ESP, REG_EBP, REG_ESI, REG_EDI};
+#endif
+constexpr size_t kRegisterCount = sizeof(kRegisterNames) / sizeof(kRegisterNames[0]);
+
+uintptr_t registerValue(const ucontext_t* context, size_t number) {
+#if defined(__aarch64__)
+    return number < 31 ? context->uc_mcontext.regs[number] : context->uc_mcontext.sp;
+#elif defined(__arm__)
+    // The fields from arm_r0 to arm_lr follow each other
+    return (&context->uc_mcontext.arm_r0)[number];
+#else
+    return context->uc_mcontext.gregs[kRegisterIndexes[number]];
+#endif
+}
+
+uintptr_t programCounter(const ucontext_t* context) {
+#if defined(__aarch64__)
+    return context->uc_mcontext.pc;
+#elif defined(__arm__)
+    return context->uc_mcontext.arm_pc;
+#elif defined(__x86_64__)
+    return context->uc_mcontext.gregs[REG_RIP];
+#elif defined(__i386__)
+    return context->uc_mcontext.gregs[REG_EIP];
+#endif
+}
+
+// Where the crashed function returns to, 0 if it isn't in a register
+uintptr_t linkRegister(const ucontext_t* context) {
+#if defined(__aarch64__)
+    return context->uc_mcontext.regs[30];
+#elif defined(__arm__)
+    return context->uc_mcontext.arm_lr;
+#else
+    return 0;
+#endif
+}
+
+// Library, offset in it and the nearest exported symbol, as far as dladdr knows them
+void writeLocation(ReportWriter& out, uintptr_t address) {
+    Dl_info info;
+    if (dladdr(reinterpret_cast<void*>(address), &info) == 0 || info.dli_fname == nullptr) {
+        out.text("0x").hex(address, kAddressDigits);
+        return;
+    }
+    const char* slash = strrchr(info.dli_fname, '/');
+    out.text(slash != nullptr ? slash + 1 : info.dli_fname)
+            .text(" + 0x").hex(address - reinterpret_cast<uintptr_t>(info.dli_fbase));
+    if (info.dli_sname != nullptr && info.dli_saddr != nullptr) {
+        out.text(" (").text(info.dli_sname)
+                .text(" + 0x").hex(address - reinterpret_cast<uintptr_t>(info.dli_saddr)).text(")");
+    }
+}
+
+void writeRegisters(ReportWriter& out, const ucontext_t* context) {
+    out.text("registers:");
+    for (size_t i = 0; i < kRegisterCount; ++i) {
+        out.text(i % 4 == 0 ? "\n  " : "  ").text(kRegisterNames[i]).text(" ")
+                .hex(registerValue(context, i), kAddressDigits);
+    }
+    out.text("\n");
+}
+
+// Puts the cursor at an address with the registers of the crash
+void initCursor(void* cursor, const ucontext_t* context, uintptr_t pc) {
+    alignas(16) static uint64_t unwindContext[kUnwindBufferSize];
+    unw_getcontext(unwindContext);
+    unw_init_local(cursor, unwindContext);
+    // Setting the instruction pointer can move the stack pointer, so it goes before the other registers
+    unw_set_reg(cursor, kInstructionPointer, pc);
+    for (size_t i = 0; i < kRegisterCount; ++i) {
+        unw_set_reg(cursor, static_cast<int>(i), registerValue(context, i));
+    }
+}
+
+// Frames from the crashed instruction on. Every one goes out at once, the unwinder itself can crash on
+// a damaged stack.
+void writeBacktrace(ReportWriter& out, const ucontext_t* context) {
+    alignas(16) static uint64_t cursor[kUnwindBufferSize];
+    initCursor(cursor, context, programCounter(context));
+
+    out.text("backtrace:\n");
+    uintptr_t pc = programCounter(context);
+    bool last = false;
+    for (size_t frame = 0; frame < kMaxFrames; ++frame) {
+        out.text("  #").decimal(static_cast<long long>(frame), 2).text(" ");
+        writeLocation(out, pc);
+        out.text("\n").flush();
+        if (last) {
+            break;
+        }
+        uintptr_t caller = 0;
+        // Without success the caller can still be known, but not the frames above it
+        last = unw_step(cursor) <= 0;
+        unw_get_reg(cursor, kInstructionPointer, &caller);
+        if (last && caller == pc) {
+            if (frame > 0 || linkRegister(context) == 0) {
+                break;
+            }
+            // The game called an address without code, the call came from here
+            caller = linkRegister(context);
+            initCursor(cursor, context, caller);
+            last = false;
+        }
+        if (caller == 0) {
+            break;
+        }
+        pc = caller;
+    }
+}
+
+void writeReport(ReportWriter& out, int signal, const siginfo_t* info, const ucontext_t* context) {
+    out.text("signal ").decimal(signal).text(" (").text(signalName(signal)).text("), code ").decimal(info->si_code);
+    // A signal sent by a process carries the sender instead of an address
+    if (info->si_code > 0) {
+        out.text(", fault addr 0x").hex(reinterpret_cast<uintptr_t>(info->si_addr), kAddressDigits);
+    }
+    char threadName[kThreadNameSize] = {};
+    prctl(PR_GET_NAME, reinterpret_cast<unsigned long>(threadName));
+    out.text("\nthread ").decimal(gettid()).text(" (").text(threadName).text(")\n");
+    out.text("pc ");
+    writeLocation(out, programCounter(context));
+    if (linkRegister(context) != 0) {
+        out.text("\nlr ");
+        writeLocation(out, linkRegister(context));
+    }
+    out.text("\n\n");
+    writeRegisters(out, context);
+    out.text("\n").flush();
+    writeBacktrace(out, context);
+    out.text("\n").flush();
+}
+
+void callHandler(const struct sigaction& action, int signal, siginfo_t* info, void* context) {
+    if (action.sa_handler == SIG_DFL || action.sa_handler == SIG_IGN) {
+        return;
+    }
+    if ((action.sa_flags & SA_SIGINFO) != 0) {
+        action.sa_sigaction(signal, info, context);
+    } else {
+        action.sa_handler(signal);
+    }
+}
+
+// Ends the process with the default action of the signal
+[[noreturn]] void endProcess(int signal, siginfo_t* info) {
+    struct sigaction defaults = {};
+    defaults.sa_handler = SIG_DFL;
+    sigaction(signal, &defaults, nullptr);
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, signal);
+    sigprocmask(SIG_UNBLOCK, &signals, nullptr);
+    // ART keeps a handler of its own for SIGSEGV. It takes the first signal and only then sets the default action.
+    while (true) {
+        syscall(SYS_rt_tgsigqueueinfo, getpid(), gettid(), signal, info);
+    }
+}
+
+void handleSignal(int signal, siginfo_t* info, void* context) {
+    if (signal == SIGSEGV) {
+        // Jumps out of here if it is a fault that xhook expects while it reads the libraries
+        callHandler(g_xhookAction, signal, info, context);
+    }
+    if (g_crashed.exchange(true)) {
+        // The thread that crashed first ends the process
+        while (true) {
+            pause();
+        }
+    }
+    // A handler below can get stuck, for example on a lock that another thread holds. Then SIGALRM ends the process.
+    alarm(kCrashSeconds);
+    writeReport(g_report, signal, info, static_cast<const ucontext_t*>(context));
+    size_t index = indexOf(signal);
+    // The system goes first: breakpad resets the signal, and after that the dump of the system has no fault address
+    if (g_callsSystem) {
+        callHandler(g_systemActions[index], signal, info, context);
+    }
+    if (g_callsGame) {
+        callHandler(g_gameActions[index], signal, info, context);
+    }
+    endProcess(signal, info);
+}
+
+// sigaction as the game calls it. Its handlers are kept aside for handleSignal instead of replacing it.
+int gameSigaction(int signal, const struct sigaction* action, struct sigaction* old) {
+    size_t index = indexOf(signal);
+    if (index == kSignalCount || !g_report.isOpen()) {
+        return sigaction(signal, action, old);
+    }
+    struct sigaction& gameAction = g_gameActions[index];
+    const struct sigaction& systemAction = g_systemActions[index];
+    if (old != nullptr) {
+        *old = gameAction.sa_handler != SIG_DFL ? gameAction : systemAction;
+    }
+    if (action != nullptr) {
+        // When breakpad fails to take a dump, it puts back what it got here as the old handler
+        gameAction = action->sa_sigaction != systemAction.sa_sigaction ? *action : (struct sigaction) {};
+    }
+    return 0;
+}
+
+}  // namespace
+
+// Called from JNI_OnLoad, before its xhook_refresh, which sets the handler of xhook
+void crash_handler_register_hooks() {
+    for (size_t i = 0; i < kSignalCount; ++i) {
+        sigaction(kSignals[i], nullptr, &g_systemActions[i]);
+    }
+    if (xhook_register(".*libminecraftpe\\.so$", "sigaction", reinterpret_cast<void*>(gameSigaction), nullptr) != 0) {
+        LOGE("Failed to register the hook of sigaction");
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_org_endercore_android_utils_CrashHandler_initNative(
-	JNIEnv* env,
-	jobject thiz,
-	jstring package_name,
-	jstring activity_name
-) {
-	if (g_crashHandlerClass == nullptr) {
-		jclass localClass = env->GetObjectClass(thiz);
+Java_org_endercore_android_utils_CrashHandler_initNative(JNIEnv* env, jobject, jstring sessionPath) {
+    if (g_report.isOpen()) {
+        return JNI_TRUE;
+    }
+    const char* path = env->GetStringUTFChars(sessionPath, nullptr);
+    if (path == nullptr) {
+        return JNI_FALSE;
+    }
+    if (!g_report.open(path)) {
+        LOGE("Failed to open %s: %s", path, strerror(errno));
+    }
+    env->ReleaseStringUTFChars(sessionPath, path);
+    if (!g_report.isOpen()) {
+        return JNI_FALSE;
+    }
 
-		if (localClass) {
-			g_crashHandlerClass = static_cast<jclass>(env->NewGlobalRef(localClass));
-			env->DeleteLocalRef(localClass);
+    // A native bridge can hang in both of them
+    g_callsGame = !runs_in_native_bridge();
+    // Before Android 9 the handler of the system brings up its own crash dialog
+    g_callsSystem = g_callsGame && android_get_device_api_level() >= __ANDROID_API_P__;
 
-			g_onNativeCrashMethod = env->GetStaticMethodID(
-				g_crashHandlerClass,
-				"onNativeCrash",
-				"(Ljava/lang/String;Ljava/lang/String;)V"
-			);
-		}
-
-		if (env->ExceptionCheck()) {
-			LOGE("Exception while initializing native crash handler");
-			env->ExceptionClear();
-		}
-	}
-
-	if (g_crashHandlerClass == nullptr || g_onNativeCrashMethod == nullptr) {
-		LOGE("Failed to initialize Java crash handler references");
-		return JNI_FALSE;
-	}
-
-	struct sigaction sa;
-	memset(&sa, 0, sizeof(sa));
-
-	sa.sa_sigaction = native_signal_handler;
-	sa.sa_flags = SA_SIGINFO;
-
-	sigemptyset(&sa.sa_mask);
-	sigaddset(&sa.sa_mask, SIGSEGV);
-	sigaddset(&sa.sa_mask, SIGABRT);
-	sigaddset(&sa.sa_mask, SIGFPE);
-	sigaddset(&sa.sa_mask, SIGILL);
-	sigaddset(&sa.sa_mask, SIGBUS);
-	sigaddset(&sa.sa_mask, SIGTRAP);
-
-	sigaction(SIGSEGV, &sa, nullptr);
-	sigaction(SIGABRT, &sa, nullptr);
-	sigaction(SIGFPE, &sa, nullptr);
-	sigaction(SIGILL, &sa, nullptr);
-	sigaction(SIGBUS, &sa, nullptr);
-	sigaction(SIGTRAP, &sa, nullptr);
-
-	LOGD("Native crash handler initialized");
-	return JNI_TRUE;
+    struct sigaction action = {};
+    action.sa_sigaction = handleSignal;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    // breakpad relies on no other crash interrupting its handler in the same thread
+    for (int signal : kSignals) {
+        sigaddset(&action.sa_mask, signal);
+    }
+    for (size_t i = 0; i < kSignalCount; ++i) {
+        struct sigaction replaced = {};
+        sigaction(kSignals[i], &action, &replaced);
+        if (kSignals[i] == SIGSEGV && replaced.sa_sigaction != g_systemActions[i].sa_sigaction) {
+            g_xhookAction = replaced;
+        }
+    }
+    LOGD("Native crash handler initialized");
+    return JNI_TRUE;
 }
-// ======== end crash handler ========

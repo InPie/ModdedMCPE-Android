@@ -22,6 +22,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import me.effently.moddedmcpe.utils.GameExitPrompt
 import org.endercore.android.EnderCore
 import org.endercore.android.mod.script.ScriptController
 import org.endercore.android.operator.instance.GameStorageContext
@@ -41,6 +42,8 @@ class MyApplication : Application() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var xboxPatchInstalled = false
+    private val gameExitPrompt = GameExitPrompt()
+    private var launcherProcess: Boolean? = null
 
     // In the game process the game reaches its storage through this context too
     override fun attachBaseContext(base: Context) {
@@ -67,12 +70,16 @@ class MyApplication : Application() {
                     installXboxPatchIfNeeded(activity)
                     minecraftActivityRef = WeakReference(activity)
                     setupButtonManager(activity)
+                } else if (isLauncherProcess()) {
+                    gameExitPrompt.onResumed(activity)
                 }
             }
 
             override fun onActivityPaused(activity: Activity) {
                 if (isAgentActivity(activity)) {
                     removeButtonManager()
+                } else if (isLauncherProcess()) {
+                    gameExitPrompt.onPaused(activity)
                 }
             }
 
@@ -89,27 +96,31 @@ class MyApplication : Application() {
     }
 
     private fun finishGameProcess() {
-        val pid = android.os.Process.myPid()
-        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val processName = activityManager.runningAppProcesses?.firstOrNull {
-            it.pid == pid
-        }?.processName
-
+        val processName = currentProcessName()
         if (processName?.endsWith(GAME_PROCESS_SUFFIX) == true) {
+            CrashHandler.getInstance().endGameSession()
             mainHandler.post {
                 Log.d(TAG, "Game Finished: ${processName}")
-                android.os.Process.killProcess(pid)
+                android.os.Process.killProcess(android.os.Process.myPid())
             }
         }
     }
 
     private fun isGameProcess(): Boolean {
+        return currentProcessName()?.endsWith(GAME_PROCESS_SUFFIX) == true
+    }
+
+    // The launcher's own screens run in the process named after the package
+    private fun isLauncherProcess(): Boolean {
+        launcherProcess?.let { return it }
+        val processName = currentProcessName() ?: return false
+        return (processName == packageName).also { launcherProcess = it }
+    }
+
+    private fun currentProcessName(): String? {
         val pid = android.os.Process.myPid()
         val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val processName = activityManager.runningAppProcesses?.firstOrNull {
-            it.pid == pid
-        }?.processName
-        return processName?.endsWith(GAME_PROCESS_SUFFIX) == true
+        return activityManager.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName
     }
 
     private fun installXboxPatchIfNeeded(activity: Activity) {

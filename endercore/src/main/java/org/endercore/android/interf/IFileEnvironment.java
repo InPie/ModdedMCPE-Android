@@ -12,6 +12,9 @@ public interface IFileEnvironment {
     // Sign-in data that all instances read when the launcher shares it
     String getSharedSignInDirPath();
 
+    // A file per started game process, the launcher looks at it after the process is gone
+    String getGameSessionsDirPath();
+
     String getOptionsFilePath();
 
     String getNModsDirPath();

@@ -116,6 +116,7 @@ public final class Launcher {
             IFileEnvironment fileEnvironment = core.getFileEnvironment();
             NModManager nModManager = core.getNModManager();
             OptionsManager optionsManager = core.getOptionsManager();
+            CrashHandler.getInstance().startGameSession(fileEnvironment, gamePackage.getVersionName());
 
             listener.onLoadGameFilesStart();
             // deprecated

@@ -20,11 +20,14 @@ import kotlinx.coroutines.withContext
 import me.effently.moddedmcpe.InitializingActivity
 import me.effently.moddedmcpe.MyApplication
 import me.effently.moddedmcpe.R
+import org.endercore.android.EnderCore
 import org.endercore.android.operator.ApkVerifier
 import org.endercore.android.operator.instance.InstanceOperator
 import org.endercore.android.operator.instance.model.GameInstance
 import org.endercore.android.operator.instance.model.RemoteVersion
+import org.endercore.android.utils.GameSessions
 import org.endercore.android.utils.LaunchContext
+import java.io.File
 
 object InstanceUIHelper {
 
@@ -41,7 +44,10 @@ object InstanceUIHelper {
         val gameProcessName = context.packageName + MyApplication.GAME_PROCESS_SUFFIX
         context.getSystemService(ActivityManager::class.java)?.runningAppProcesses
             ?.firstOrNull { it.processName == gameProcessName }
-            ?.let { Process.killProcess(it.pid) }
+            ?.let {
+                GameSessions(File(EnderCore.instance.fileEnvironment.gameSessionsDirPath)).close(it.pid)
+                Process.killProcess(it.pid)
+            }
     }
 
     fun isNetworkAvailable(context: Context): Boolean {

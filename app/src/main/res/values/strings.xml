@@ -15,6 +15,9 @@
     <string name="app_loading_summary">Loading game,please wait.</string>
     <string name="app_fatal_message_title">Fatal Error</string>
     <string name="app_fatal_message_summary">An unexpected fatal error has occurred. Please analyse this error or send it to developers.</string>
+    <string name="app_game_crashed">The game crashed</string>
+    <string name="app_game_froze">The game stopped responding</string>
+    <string name="app_game_low_memory">The game ran out of memory. Close other apps and start it again.</string>
     <string name="app_copy">Copy</string>
     <string name="app_copied">Copied</string>
     <string name="app_exit">Exit</string>

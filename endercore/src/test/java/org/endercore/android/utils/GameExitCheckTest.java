@@ -1,0 +1,90 @@
+package org.endercore.android.utils;
+
+import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED;
+import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+import static android.app.ApplicationExitInfo.REASON_ANR;
+import static android.app.ApplicationExitInfo.REASON_CRASH;
+import static android.app.ApplicationExitInfo.REASON_CRASH_NATIVE;
+import static android.app.ApplicationExitInfo.REASON_EXIT_SELF;
+import static android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE;
+import static android.app.ApplicationExitInfo.REASON_LOW_MEMORY;
+import static android.app.ApplicationExitInfo.REASON_OTHER;
+import static android.app.ApplicationExitInfo.REASON_SIGNALED;
+import static android.app.ApplicationExitInfo.REASON_USER_REQUESTED;
+import static org.endercore.android.utils.GameExitCheck.KIND_CRASH;
+import static org.endercore.android.utils.GameExitCheck.KIND_FREEZE;
+import static org.endercore.android.utils.GameExitCheck.KIND_LOW_MEMORY;
+import static org.endercore.android.utils.GameExitCheck.KIND_NONE;
+import static org.junit.Assert.assertEquals;
+
+import org.junit.Test;
+
+public class GameExitCheckTest {
+    private static final int SIGABRT = 6;
+    private static final int SIGKILL = 9;
+
+    private static int kindOf(int reason, int status) {
+        return GameExitCheck.kindOf(reason, status, IMPORTANCE_FOREGROUND, false);
+    }
+
+    @Test
+    public void normalExitsAreNotShown() {
+        assertEquals(KIND_NONE, kindOf(REASON_EXIT_SELF, 0));
+        assertEquals(KIND_NONE, kindOf(REASON_SIGNALED, SIGKILL));
+        assertEquals(KIND_NONE, kindOf(REASON_USER_REQUESTED, 0));
+        assertEquals(KIND_NONE, kindOf(REASON_OTHER, 0));
+    }
+
+    @Test
+    public void crashesAreShown() {
+        assertEquals(KIND_CRASH, kindOf(REASON_CRASH, 0));
+        assertEquals(KIND_CRASH, kindOf(REASON_CRASH_NATIVE, SIGABRT));
+        assertEquals(KIND_CRASH, kindOf(REASON_INITIALIZATION_FAILURE, 0));
+        assertEquals(KIND_CRASH, kindOf(REASON_SIGNALED, SIGABRT));
+        assertEquals(KIND_CRASH, kindOf(REASON_EXIT_SELF, 1));
+        assertEquals(KIND_FREEZE, kindOf(REASON_ANR, 0));
+    }
+
+    @Test
+    public void reportOfTheGameProcessMeansCrash() {
+        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_EXIT_SELF, 0, IMPORTANCE_CACHED, true));
+        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_USER_REQUESTED, 0, IMPORTANCE_FOREGROUND, true));
+        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_ANR, 0, IMPORTANCE_FOREGROUND, true));
+    }
+
+    @Test
+    public void lowMemoryIsShownForGameOnScreen() {
+        assertEquals(KIND_LOW_MEMORY, GameExitCheck.kindOf(REASON_LOW_MEMORY, 0, IMPORTANCE_FOREGROUND, false));
+        assertEquals(KIND_LOW_MEMORY, GameExitCheck.kindOf(REASON_LOW_MEMORY, 0, IMPORTANCE_VISIBLE, false));
+        assertEquals(KIND_NONE, GameExitCheck.kindOf(REASON_LOW_MEMORY, 0, IMPORTANCE_CACHED, false));
+    }
+
+    @Test
+    public void anrIsDescribedByReasonAndMainThread() {
+        String trace = "Subject: Input dispatching timed out (Waited 5003ms for MotionEvent)\n"
+                + "\n"
+                + "----- pid 4321 at 2026-12-02 08:00:00 -----\n"
+                + "Cmd line: me.effently.moddedmcpe:game\n"
+                + "\n"
+                + "\"Signal Catcher\" daemon prio=10 tid=6 Runnable\n"
+                + "  native: #00 pc 1 libart.so\n"
+                + "\n"
+                + "\"main\" prio=5 tid=1 Native\n"
+                + "  native: #00 pc 2 libc.so (syscall+28)\n"
+                + "  at android.app.NativeActivity.onSurfaceDestroyedNative(Native method)\n"
+                + "\n"
+                + "\"Thread-7\" prio=5 tid=12 Native\n"
+                + "  native: #00 pc 3 libminecraftpe.so\n";
+
+        String reason = "Input dispatching timed out (Waited 5003ms for MotionEvent)";
+        String mainThread = "\"main\" prio=5 tid=1 Native\n"
+                + "  native: #00 pc 2 libc.so (syscall+28)\n"
+                + "  at android.app.NativeActivity.onSurfaceDestroyedNative(Native method)\n";
+
+        assertEquals(reason + "\n\n" + mainThread, GameExitCheck.describeAnr(trace, null));
+        assertEquals(reason + "\n\n" + mainThread, GameExitCheck.describeAnr(trace, "user request after error"));
+        assertEquals(mainThread, GameExitCheck.describeAnr(trace, "user request after error: " + reason));
+        assertEquals("", GameExitCheck.describeAnr("", null));
+    }
+}

@@ -34,6 +34,7 @@ class FatalActivity : AppCompatActivity() {
         findViewById<View>(R.id.fatal_root).applySystemInsetsAsPadding()
         message = intent.getStringExtra(TAG_FATAL_MESSAGES)
         if (message == null) return
+        intent.getStringExtra(TAG_FATAL_TITLE)?.let { findViewById<TextView>(R.id.textViewFatalTitle).text = it }
         val gamePackageManager = EnderCore.instance.gamePackageManager
         val options = EnderCore.instance.optionsManager
         appVersionName = BuildConfig.VERSION_NAME
@@ -71,7 +72,7 @@ class FatalActivity : AppCompatActivity() {
     fun onCopyClicked(view: View) {
         val messageHead = """
                -----------------------
-               A fatal error occurred in Modded MCPE game initializing.
+               A fatal error occurred in Modded MCPE.
                Version Name: $appVersionName
                Game Version: $gameVersionName
                EnderCore SDK: ${EnderCore.SDK_INT}
@@ -119,6 +120,7 @@ class FatalActivity : AppCompatActivity() {
 
     companion object {
         const val TAG_FATAL_MESSAGES = "FATAL_MESSAGES"
+        const val TAG_FATAL_TITLE = "FATAL_TITLE"
         private const val LOGCAT_LINES = 500
     }
 }

@@ -15,6 +15,9 @@
     <string name="app_text_divider">|</string>
     <string name="app_name">Modded MCPE</string>
     <string name="app_fatal_message_summary">发生了一个致命错误。请查看下面的错误报告，或者将它发送给开发者。</string>
+    <string name="app_game_crashed">游戏崩溃了</string>
+    <string name="app_game_froze">游戏无响应</string>
+    <string name="app_game_low_memory">游戏内存不足。请关闭其他应用后重新启动游戏。</string>
     <string name="app_copy">复制</string>
     <string name="app_copied">已复制</string>
     <string name="app_fatal_version_name">版本： %1$s</string>

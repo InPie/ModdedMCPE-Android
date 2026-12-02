@@ -16,14 +16,12 @@
 // Patches of the game from the other files of this library, described where they are defined
 void game_storage_patch_init(JavaVM* vm);
 void game_storage_patch_activity(ANativeActivity* activity, void* gameLibrary);
+void crash_handler_register_hooks();
 void legacy_compatibility_register_hooks();
 void game_resolution_patch_register_hooks();
 void game_resolution_patch_activity(ANativeActivity* activity);
 void game_resolution_patch_callbacks(ANativeActivity* activity);
 
-JavaVM *g_jvm = nullptr;
-jclass g_crashHandlerClass = nullptr;
-jmethodID g_onNativeCrashMethod = nullptr;
 void* g_mcpeHandle = nullptr;
 
 // Whether this is ARM code on an x86 device, which runs it through a translator called native bridge
@@ -121,12 +119,12 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     using AndroidMainType = void (*)(struct android_app *);
     using ANativeActivityOnCreateType = void (*)(ANativeActivity *, void *, size_t);
 
-    g_jvm = vm;
     game_storage_patch_init(vm);
 
     // xhook patches the imports of a library on the first refresh that finds it and doesn't come back
     // to it later. So all hooks are registered before this one refresh.
     xhook_enable_sigsegv_protection(1);
+    crash_handler_register_hooks();
     legacy_compatibility_register_hooks();
     game_resolution_patch_register_hooks();
     if (xhook_refresh(0) != 0) {
