@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.Application
 import android.content.Context
+import android.content.ServiceConnection
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
@@ -49,6 +50,16 @@ class MyApplication : Application() {
     // In the game process the game reaches its storage through this context too
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(GameStorageContext(base))
+    }
+
+    // for 0.11 - 1.5: on exit the store of the game unbinds the billing service of Google Play, even if there is
+    // no Google Play and the service was never bound
+    override fun unbindService(conn: ServiceConnection) {
+        try {
+            super.unbindService(conn)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Nothing to unbind", e)
+        }
     }
 
     override fun onCreate() {
