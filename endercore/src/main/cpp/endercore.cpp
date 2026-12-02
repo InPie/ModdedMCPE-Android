@@ -1,7 +1,9 @@
 #include <jni.h>
+#include <cstring>
 #include <string>
 #include <fstream>
 #include <dlfcn.h>
+#include <sys/system_properties.h>
 #include <android/log.h>
 #include <android/native_activity.h>
 
@@ -23,6 +25,17 @@ JavaVM *g_jvm = nullptr;
 jclass g_crashHandlerClass = nullptr;
 jmethodID g_onNativeCrashMethod = nullptr;
 void* g_mcpeHandle = nullptr;
+
+// Whether this is ARM code on an x86 device, which runs it through a translator called native bridge
+bool runs_in_native_bridge() {
+#if defined(__arm__) || defined(__aarch64__)
+    char bridge[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.dalvik.vm.native.bridge", bridge);
+    return bridge[0] != '\0' && strcmp(bridge, "0") != 0;
+#else
+    return false;
+#endif
+}
 
 // Entry points of the game. Versions on NativeActivity export ANativeActivity_onCreate, and up to 1.16
 // android_main as well. Versions on GameActivity (1.21.101+) have neither and start through their own

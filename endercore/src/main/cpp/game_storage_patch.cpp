@@ -40,6 +40,10 @@ typedef jint (*AttachCurrentThreadFn)(JavaVM*, JNIEnv**, void*);
 static AttachCurrentThreadFn old_AttachCurrentThread = nullptr;
 static AttachCurrentThreadFn old_AttachCurrentThreadAsDaemon = nullptr;
 
+// Defined in endercore.cpp. A native bridge calls the functions of the JNI tables as x86 code, so they can't be
+// replaced there, and 0.6 - 0.10 keep their worlds in the real shared storage.
+bool runs_in_native_bridge();
+
 // Logs and clears the Java exception a JNI call left, since the next JNI call must not find one pending
 static void clearException(JNIEnv* env, const char* where) {
     if (env && env->ExceptionCheck()) {
@@ -342,7 +346,7 @@ static void setAppDataPath(void* gameLibrary, const std::string& dataDir) {
 // Called from JNI_OnLoad: patches the JNI of the thread that loads the library and of the threads
 // attached after it
 void game_storage_patch_init(JavaVM* vm) {
-    if (!vm)
+    if (!vm || runs_in_native_bridge())
         return;
 
     patchVm(vm);
@@ -368,6 +372,8 @@ void game_storage_patch_activity(ANativeActivity* activity, void* gameLibrary) {
         setAppDataPath(gameLibrary, dataDir);
     }
 
-    patchVm(activity->vm);
-    patchEnv(env);
+    if (!runs_in_native_bridge()) {
+        patchVm(activity->vm);
+        patchEnv(env);
+    }
 }
