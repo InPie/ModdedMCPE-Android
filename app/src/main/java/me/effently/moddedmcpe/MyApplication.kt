@@ -7,6 +7,7 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -53,6 +54,7 @@ class MyApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashHandler.getInstance().init(this, FatalActivity::class.java)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) LauncherInstrumentation.install()
         EnderCore.instance.initialize(this, EnderCore.MODE_PUBLIC)
 
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

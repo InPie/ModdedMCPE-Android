@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.PersistableBundle
 import android.util.Log
 import android.view.ContextThemeWrapper
+import me.effently.moddedmcpe.utils.InstrumentationPatch
 import org.endercore.android.EnderCore
 import org.endercore.android.operator.GamePackageManager
 import org.endercore.android.operator.instance.InstanceOperator
@@ -31,13 +32,7 @@ internal object XboxResourcePatch {
         synchronized(this) {
             if (installed) return
             try {
-                val activityThreadClass = Class.forName("android.app.ActivityThread")
-                val currentThread = activityThreadClass.getMethod("currentActivityThread").invoke(null)
-                val instrumentationField = activityThreadClass.getDeclaredField("mInstrumentation").apply { isAccessible = true }
-                val currentInstrumentation = instrumentationField.get(currentThread) as Instrumentation
-                if (currentInstrumentation !is HookedInstrumentation) {
-                    instrumentationField.set(currentThread, HookedInstrumentation(appContext.applicationContext, currentInstrumentation))
-                }
+                InstrumentationPatch.replace { HookedInstrumentation(appContext.applicationContext, it) }
                 installed = true
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to install", e)
