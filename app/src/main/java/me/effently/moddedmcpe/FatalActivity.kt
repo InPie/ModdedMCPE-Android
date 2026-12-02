@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
@@ -14,11 +15,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.effently.moddedmcpe.BuildConfig
 import me.effently.moddedmcpe.ui.applySystemInsetsAsPadding
+import me.effently.moddedmcpe.utils.ReportArchive
 import org.endercore.android.EnderCore
 import org.endercore.android.operator.instance.InstanceOperator
 import org.endercore.android.operator.instance.model.GameInstance
 import org.endercore.android.utils.CPUArch
 import org.endercore.android.utils.LaunchContext
+import java.io.File
 import java.io.IOException
 
 class FatalActivity : AppCompatActivity() {
@@ -28,6 +31,7 @@ class FatalActivity : AppCompatActivity() {
     private var useNMods = 0
     private var currentAbi: String? = null
     private var abisFull: String? = null
+    private var reportDir: File? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_fatal)
@@ -35,6 +39,7 @@ class FatalActivity : AppCompatActivity() {
         message = intent.getStringExtra(TAG_FATAL_MESSAGES)
         if (message == null) return
         intent.getStringExtra(TAG_FATAL_TITLE)?.let { findViewById<TextView>(R.id.textViewFatalTitle).text = it }
+        reportDir = intent.getStringExtra(TAG_REPORT_DIR)?.let { File(it) }
         val gamePackageManager = EnderCore.instance.gamePackageManager
         val options = EnderCore.instance.optionsManager
         appVersionName = BuildConfig.VERSION_NAME
@@ -70,7 +75,32 @@ class FatalActivity : AppCompatActivity() {
     }
 
     fun onCopyClicked(view: View) {
-        val messageHead = """
+        lifecycleScope.launch {
+            val report = withContext(Dispatchers.IO) { createReport() }
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Modded MCPE Error Message", report))
+            Toast.makeText(this@FatalActivity, R.string.app_copied, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun onShareClicked(view: View) {
+        view.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val archive = withContext(Dispatchers.IO) {
+                    ReportArchive.write(this@FatalActivity, createReport(), reportDir)
+                }
+                startActivity(ReportArchive.createShareIntent(this@FatalActivity, archive))
+            } catch (e: IOException) {
+                Log.e(TAG, "Failed to prepare the report", e)
+                Toast.makeText(this@FatalActivity, R.string.app_share_failed, Toast.LENGTH_LONG).show()
+            }
+            view.isEnabled = true
+        }
+    }
+
+    private fun createReport(): String {
+        val head = """
                -----------------------
                A fatal error occurred in Modded MCPE.
                Version Name: $appVersionName
@@ -79,19 +109,13 @@ class FatalActivity : AppCompatActivity() {
                OS SDK: ${Build.VERSION.SDK_INT}
                Brand: ${Build.BRAND}
                Model: ${Build.MODEL}
-               Safe Mode: $useNMods
+               Use NMods: $useNMods
                Current ABI: $currentAbi
                Supported ABIs: $abisFull
                -----------------------
                
                """.trimIndent()
-        lifecycleScope.launch {
-            val logcat = withContext(Dispatchers.IO) { readRecentLogcat() }
-            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-            val mClipData = ClipData.newPlainText("Modded MCPE Error Message", "$messageHead$message\n\n$logcat")
-            cm.setPrimaryClip(mClipData)
-            Toast.makeText(this@FatalActivity, R.string.app_copied, Toast.LENGTH_LONG).show()
-        }
+        return "$head$message\n\n${readRecentLogcat()}"
     }
 
     // Android only returns the log lines of this app
@@ -121,6 +145,9 @@ class FatalActivity : AppCompatActivity() {
     companion object {
         const val TAG_FATAL_MESSAGES = "FATAL_MESSAGES"
         const val TAG_FATAL_TITLE = "FATAL_TITLE"
+        // Folder with the files of a game crash
+        const val TAG_REPORT_DIR = "REPORT_DIR"
+        private const val TAG = "Modded-MCPE-Fatal"
         private const val LOGCAT_LINES = 500
     }
 }

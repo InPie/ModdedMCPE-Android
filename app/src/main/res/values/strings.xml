@@ -20,6 +20,8 @@
     <string name="app_game_low_memory">The game ran out of memory. Close other apps and start it again.</string>
     <string name="app_copy">Copy</string>
     <string name="app_copied">Copied</string>
+    <string name="app_share">Share</string>
+    <string name="app_share_failed">Couldn\'t prepare the report</string>
     <string name="app_exit">Exit</string>
     <string name="app_fatal_version_name">Version: %1$s</string>
     <string name="app_fatal_game_version">Game Version: %1$s</string>

@@ -17,12 +17,27 @@ import static org.endercore.android.utils.GameExitCheck.KIND_FREEZE;
 import static org.endercore.android.utils.GameExitCheck.KIND_LOW_MEMORY;
 import static org.endercore.android.utils.GameExitCheck.KIND_NONE;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
+import org.endercore.android.TestContext;
+import org.endercore.android.TestFiles;
+import org.endercore.android.interf.IFileEnvironment;
+import org.endercore.android.interf.implemented.FileEnvironment;
+import org.endercore.android.operator.instance.InstanceStorage;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.File;
+import java.util.Arrays;
+import java.util.HashSet;
 
 public class GameExitCheckTest {
     private static final int SIGABRT = 6;
     private static final int SIGKILL = 9;
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
 
     private static int kindOf(int reason, int status) {
         return GameExitCheck.kindOf(reason, status, IMPORTANCE_FOREGROUND, false);
@@ -86,5 +101,25 @@ public class GameExitCheckTest {
         assertEquals(reason + "\n\n" + mainThread, GameExitCheck.describeAnr(trace, "user request after error"));
         assertEquals(mainThread, GameExitCheck.describeAnr(trace, "user request after error: " + reason));
         assertEquals("", GameExitCheck.describeAnr("", null));
+    }
+
+    @Test
+    public void dumpsOfTheRunAreFoundInAnyFolder() throws Exception {
+        IFileEnvironment environment = new FileEnvironment(new TestContext(folder.getRoot()));
+        File dataDir = new InstanceStorage(new File(environment.getInstanceDirPath("abc12345-1.26.70"))).getDataDir();
+        File oldDump = new File(dataDir, "crash/old.dmp");
+        TestFiles.write(oldDump, "");
+        assertTrue(oldDump.setLastModified(System.currentTimeMillis() - 60_000));
+        File crashedSession = new File(dataDir, "crash/new.crashedsession");
+        TestFiles.write(crashedSession, "");
+        File dump = new File(dataDir, "files/minidumps/new.dmp");
+        TestFiles.write(dump, "");
+        TestFiles.write(new File(dataDir, "files/options.txt"), "");
+        File session = new GameSessions(new File(environment.getGameSessionsDirPath())).start(4321, "game", "abc12345-1.26.70", "1.26.70");
+        File reportDir = new File(environment.getCrashReportDirPath());
+        TestFiles.write(new File(reportDir, "session.txt"), TestFiles.read(session));
+
+        assertEquals(new HashSet<>(Arrays.asList(crashedSession, dump)), new HashSet<>(GameExitCheck.gameDumps(reportDir, environment)));
+        assertTrue(GameExitCheck.gameDumps(new File(folder.getRoot(), "missing"), environment).isEmpty());
     }
 }

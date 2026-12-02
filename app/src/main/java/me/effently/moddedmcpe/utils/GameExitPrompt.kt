@@ -78,6 +78,7 @@ class GameExitPrompt {
             Intent(activity, FatalActivity::class.java)
                 .putExtra(FatalActivity.TAG_FATAL_TITLE, activity.getString(title))
                 .putExtra(FatalActivity.TAG_FATAL_MESSAGES, result.details)
+                .putExtra(FatalActivity.TAG_REPORT_DIR, result.reportDir?.path)
                 .putExtra(LaunchContext.EXTRA_INSTANCE_ID, result.instanceId)
         )
     }

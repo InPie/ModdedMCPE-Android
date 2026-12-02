@@ -9,9 +9,11 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import org.endercore.android.interf.IFileEnvironment;
+import org.endercore.android.operator.instance.InstanceStorage;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -36,6 +38,8 @@ public final class GameExitCheck {
     private static final int RECORD_ATTEMPTS = 4;
     private static final int MAX_TRACE_BYTES = 8 << 20;
     private static final int SIGKILL = 9;
+    // Modification times of the game's files are compared with the start of the run
+    private static final long CLOCK_SLACK_MS = 2000;
     // ApplicationExitInfo.REASON_* by value
     private static final String[] REASON_NAMES = {
             "UNKNOWN", "EXIT_SELF", "SIGNALED", "LOW_MEMORY", "CRASH", "CRASH_NATIVE", "ANR",
@@ -45,19 +49,28 @@ public final class GameExitCheck {
     private static final String ANR_SUBJECT = "Subject:";
     private static final String ANR_MAIN_THREAD = "\n\"main\" ";
 
+    private static final String FILE_SESSION = "session.txt";
+    private static final String FILE_TOMBSTONE = "tombstone.pb";
+    private static final String FILE_ANR = "anr.txt";
+    private static final String EXTENSION_MINIDUMP = ".dmp";
+    // for 1.17+
+    private static final String EXTENSION_CRASHED_SESSION = ".crashedsession";
+
     private GameExitCheck() {
     }
 
     public static final class Result {
         public final int kind;
         public final String instanceId;
-        // Text for the error screen, null for KIND_LOW_MEMORY
+        // Text for the error screen and the folder with the report, both null for KIND_LOW_MEMORY
         public final String details;
+        public final File reportDir;
 
-        Result(int kind, String instanceId, String details) {
+        Result(int kind, String instanceId, String details, File reportDir) {
             this.kind = kind;
             this.instanceId = instanceId;
             this.details = details;
+            this.reportDir = reportDir;
         }
     }
 
@@ -88,7 +101,7 @@ public final class GameExitCheck {
         Result latest = null;
         long latestStart = Long.MIN_VALUE;
         for (GameSessions.Session session : ended) {
-            Result result = inspect(context, session);
+            Result result = inspect(context, fileEnvironment, session);
             if (!session.file.delete()) {
                 Log.w(TAG, "Failed to delete " + session.file);
             }
@@ -98,6 +111,35 @@ public final class GameExitCheck {
             }
         }
         return latest;
+    }
+
+    // Crash dumps that the game itself wrote during the run of a report
+    public static List<File> gameDumps(File reportDir, IFileEnvironment fileEnvironment) {
+        List<File> dumps = new ArrayList<>();
+        try {
+            GameSessions.Session session = GameSessions.read(new File(reportDir, FILE_SESSION));
+            File instanceDir = new File(fileEnvironment.getInstanceDirPath(session.instanceId));
+            collectDumps(new InstanceStorage(instanceDir).getDataDir(), session.started - CLOCK_SLACK_MS, dumps);
+        } catch (IOException e) {
+            Log.w(TAG, "Failed to read the session in " + reportDir, e);
+        }
+        return dumps;
+    }
+
+    // The folder of the dumps depends on the version: files in 1.0 - 1.5, files/minidumps in 1.16, crash in 1.26
+    private static void collectDumps(File dir, long modifiedSince, List<File> dumps) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File file : files) {
+            if (file.isDirectory()) {
+                collectDumps(file, modifiedSince, dumps);
+            } else if (file.lastModified() >= modifiedSince
+                    && (file.getName().endsWith(EXTENSION_MINIDUMP) || file.getName().endsWith(EXTENSION_CRASHED_SESSION))) {
+                dumps.add(file);
+            }
+        }
     }
 
     // What the player is told about an exit the system recorded. A game that wrote a crash report (hasReport) has
@@ -174,7 +216,7 @@ public final class GameExitCheck {
         return false;
     }
 
-    private static Result inspect(Context context, GameSessions.Session session) {
+    private static Result inspect(Context context, IFileEnvironment fileEnvironment, GameSessions.Session session) {
         boolean hasReport = !session.report.isEmpty();
         ExitRecord record = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ? findExitRecord(context, session) : null;
         int kind;
@@ -187,9 +229,9 @@ public final class GameExitCheck {
             case KIND_NONE:
                 return null;
             case KIND_LOW_MEMORY:
-                return new Result(kind, session.instanceId, null);
+                return new Result(kind, session.instanceId, null, null);
             default:
-                return new Result(kind, session.instanceId, details(session, record));
+                return new Result(kind, session.instanceId, details(session, record), saveReport(fileEnvironment, session, record));
         }
     }
 
@@ -268,6 +310,28 @@ public final class GameExitCheck {
 
     private static String reasonName(int reason) {
         return reason >= 0 && reason < REASON_NAMES.length ? REASON_NAMES[reason] : String.valueOf(reason);
+    }
+
+    // Replaces the report of the previous crash
+    private static File saveReport(IFileEnvironment fileEnvironment, GameSessions.Session session, ExitRecord record) {
+        File dir = new File(fileEnvironment.getCrashReportDirPath());
+        FileUtils.removeFiles(dir);
+        try {
+            if (!dir.mkdirs()) {
+                throw new IOException("Failed to create " + dir.getAbsolutePath());
+            }
+            FileUtils.copy(session.file, new File(dir, FILE_SESSION));
+            if (record != null && record.trace != null) {
+                String name = record.reason == ApplicationExitInfo.REASON_ANR ? FILE_ANR : FILE_TOMBSTONE;
+                try (FileOutputStream output = new FileOutputStream(new File(dir, name))) {
+                    output.write(record.trace);
+                }
+            }
+            return dir;
+        } catch (IOException e) {
+            Log.e(TAG, "Failed to save the crash report", e);
+            return null;
+        }
     }
 
     private static byte[] readAtMost(InputStream input, int limit) throws IOException {

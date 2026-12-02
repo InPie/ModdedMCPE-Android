@@ -20,6 +20,8 @@
     <string name="app_game_low_memory">Игре не хватило оперативной памяти. Закройте другие приложения и запустите её снова.</string>
     <string name="app_copy">Копировать</string>
     <string name="app_copied">Скопировано</string>
+    <string name="app_share">Поделиться</string>
+    <string name="app_share_failed">Не удалось подготовить отчёт</string>
     <string name="app_exit">Выйти</string>
     <string name="app_fatal_version_name">Версия: %1$s</string>
     <string name="app_fatal_game_version">Версия игры: %1$s</string>

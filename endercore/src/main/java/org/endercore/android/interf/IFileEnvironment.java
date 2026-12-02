@@ -15,6 +15,9 @@ public interface IFileEnvironment {
     // A file per started game process, the launcher looks at it after the process is gone
     String getGameSessionsDirPath();
 
+    // Files of the last game crash
+    String getCrashReportDirPath();
+
     String getOptionsFilePath();
 
     String getNModsDirPath();

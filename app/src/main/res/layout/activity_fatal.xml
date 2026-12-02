@@ -134,6 +134,19 @@
                 android:gravity="center"
                 android:layout_margin="4dp"/>
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/app_share"
+                android:clickable="true"
+                android:focusable="true"
+                android:onClick="onShareClicked"
+                android:textSize="21sp"
+                android:textColor="@color/text_selector"
+                android:background="@drawable/text_background_selector"
+                android:gravity="center"
+                android:layout_margin="4dp"/>
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

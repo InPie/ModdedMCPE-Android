@@ -20,6 +20,8 @@
     <string name="app_game_low_memory">游戏内存不足。请关闭其他应用后重新启动游戏。</string>
     <string name="app_copy">复制</string>
     <string name="app_copied">已复制</string>
+    <string name="app_share">分享</string>
+    <string name="app_share_failed">无法生成报告</string>
     <string name="app_fatal_version_name">版本： %1$s</string>
     <string name="app_fatal_game_version">游戏版本： %1$s</string>
     <string name="app_fatal_endercore_sdk">EnderCore SDK: %1$d</string>
