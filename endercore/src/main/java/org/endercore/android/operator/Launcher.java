@@ -25,6 +25,7 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -78,6 +79,9 @@ public final class Launcher {
     private final static String LIB_MINECRAFTPE = "minecraftpe";
     private final static String LIB_ENDERCORE = "endercore";
     private final static String LIB_MJSCRIPT = "mjscript";
+    // Libraries of the game that are loaded one by one
+    private final static List<String> SEPARATE_LIBRARIES = Arrays.asList(NAME_CPP_SHARED, NAME_FMOD, NAME_GNUSTL_SHARED,
+            NAME_HTTP_CLIENT, NAME_MEDIA_DECODERS, NAME_MAESDK, NAME_PLAYFAB, NAME_MINECRAFTPE);
     private final static String CLASS_MAIN_ACTIVITY = "com.mojang.minecraftpe.MainActivity";
     private final static String[] LIFECYCLE_CLASSES = {
             "Lifecycle", "LifecycleOwner", "LifecycleObserver", "LifecycleRegistry",
@@ -170,8 +174,13 @@ public final class Launcher {
             }
             try {
                 File nativeLibDir = new File(fileEnvironment.getCodeCacheDirPathForNativeLib());
-                if (!loadsLibraryFromGameClass(gamePackage.getVersionName())) {
-                    loadGameLibraryGroup(nativeLibDir);
+                List<String> gameLibraries = findGameLibraries(nativeLibDir);
+                // Versions that replace malloc link all their libraries at once. The others load libc++_shared.so
+                // before the game and on its own. Linked with the game, it would use the game's operator new, which
+                // returns null for an empty block, and 1.16.201 crashes on that.
+                boolean replacesMalloc = replacesMalloc(nativeLibDir, gameLibraries);
+                if (replacesMalloc) {
+                    loadLibraryGroup(nativeLibDir, gameLibraries);
                 }
 
                 Log.d(TAG, "Loading C++ Shared...");
@@ -231,6 +240,11 @@ public final class Launcher {
                     Log.d(TAG, "Native library " + NAME_PLAYFAB + " not found. Skipping.");
                 }
                 // end 1.21 stuff
+
+                if (!replacesMalloc && !SEPARATE_LIBRARIES.containsAll(gameLibraries)) {
+                    // The game needs something that isn't loaded above, like libpairipcore.so in 1.26.62
+                    loadLibraryGroup(nativeLibDir, gameLibraries);
+                }
 
                 Log.d(TAG, "Loading Minecraft Native Library...");
                 loadMinecraftNativeLibrary(context, gamePackage.getVersionName());
@@ -446,26 +460,42 @@ public final class Launcher {
         System.loadLibrary(LIB_MINECRAFTPE);
     }
 
-    // 0.1 to 0.9 load their libraries from the static initializer of MainActivity
-    private static boolean loadsLibraryFromGameClass(String versionName) {
-        return isMcpeVersion(versionName, "0.1.", "0.2.", "0.3.", "0.4.", "0.5.", "0.6.", "0.7.", "0.8.", "0.9.");
-    }
-
-    // Links libminecraftpe.so and the libraries the game ships in one linker call, as the game's own
-    // loader does. The linker can't find them by name in the instance folder, so a generated library
-    // needs them all and points DT_RUNPATH there. When each is loaded separately, the linker resolves
-    // their symbols apart: then libMallocRedirect.so (1.26.70+) replaces malloc for the game but not
-    // for libc++_shared.so, and memory is freed by the wrong allocator.
-    private void loadGameLibraryGroup(File nativeLibDir) throws IOException {
-        List<String> group = new ArrayList<>();
-        group.add(NAME_MINECRAFTPE);
-        for (int i = 0; i < group.size(); i++) {
-            for (String dependency : ElfFile.readNeededLibraries(new File(nativeLibDir, group.get(i)))) {
-                if (!group.contains(dependency) && new File(nativeLibDir, dependency).isFile()) {
-                    group.add(dependency);
+    // libminecraftpe.so and the libraries of the game it needs, directly or through each other
+    private static List<String> findGameLibraries(File nativeLibDir) throws IOException {
+        List<String> libraries = new ArrayList<>();
+        libraries.add(NAME_MINECRAFTPE);
+        for (int i = 0; i < libraries.size(); i++) {
+            for (String dependency : ElfFile.readNeededLibraries(new File(nativeLibDir, libraries.get(i)))) {
+                if (!libraries.contains(dependency) && new File(nativeLibDir, dependency).isFile()) {
+                    libraries.add(dependency);
                 }
             }
         }
+        return libraries;
+    }
+
+    // Whether a library that comes with the game has its own malloc: libMallocRedirect.so in 1.26.70, while 1.26.62
+    // has none. Then all of them have to be linked at once. When each is loaded separately, the linker resolves their
+    // symbols apart: the game gets that malloc and libc++_shared.so the one of the system, and memory is freed by the
+    // wrong allocator.
+    private static boolean replacesMalloc(File nativeLibDir, List<String> gameLibraries) {
+        for (String library : gameLibraries) {
+            try {
+                // libminecraftpe.so is skipped, its symbol table takes long to read
+                if (!library.equals(NAME_MINECRAFTPE) && ElfFile.definesSymbol(new File(nativeLibDir, library), "malloc")) {
+                    return true;
+                }
+            } catch (IOException e) {
+                // A protected library can have broken section headers, the linker doesn't need them
+                Log.w(TAG, "Failed to read the symbols of " + library, e);
+            }
+        }
+        return false;
+    }
+
+    // Links the libraries in one linker call, except for those loaded before. The linker can't find them by name in
+    // the instance folder, so a generated library needs them all and points DT_RUNPATH there.
+    private void loadLibraryGroup(File nativeLibDir, List<String> group) throws IOException {
         File groupLibrary = new File(nativeLibDir, NAME_GAME_GROUP);
         ElfFile.writeNeedingLibrary(groupLibrary, new File(nativeLibDir, NAME_MINECRAFTPE), NAME_GAME_GROUP,
                 nativeLibDir.getAbsolutePath(), group);

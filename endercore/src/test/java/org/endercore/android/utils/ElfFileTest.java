@@ -1,7 +1,9 @@
 package org.endercore.android.utils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import org.endercore.android.TestFiles;
 import org.junit.Rule;
@@ -70,6 +72,27 @@ public class ElfFileTest {
         ByteBuffer header = ByteBuffer.wrap(Files.readAllBytes(library.toPath())).order(ByteOrder.LITTLE_ENDIAN);
         assertEquals(1, header.get(4));
         assertEquals(EM_ARM, header.getShort(18));
+    }
+
+    @Test
+    public void definedSymbolsAreToldFromImportedOnes() throws Exception {
+        for (String abi : new String[]{"arm64-v8a", "armeabi-v7a"}) {
+            File library = new File("src/main/cpp/" + abi + "/libxhook.so");
+
+            assertTrue(ElfFile.definesSymbol(library, "xhook_register"));
+            assertFalse(ElfFile.definesSymbol(library, "xhook_regis"));
+            // The library only imports it
+            assertFalse(ElfFile.definesSymbol(library, "malloc"));
+        }
+    }
+
+    @Test
+    public void symbolsOfCutLibraryCantBeRead() throws Exception {
+        byte[] library = Files.readAllBytes(new File("src/main/cpp/arm64-v8a/libxhook.so").toPath());
+        File cut = new File(folder.getRoot(), "cut.so");
+        Files.write(cut.toPath(), Arrays.copyOf(library, library.length / 2));
+
+        assertThrows(IOException.class, () -> ElfFile.definesSymbol(cut, "xhook_register"));
     }
 
     @Test

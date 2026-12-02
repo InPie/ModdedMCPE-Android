@@ -12,7 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-// Reads the libraries an ELF shared library needs, and writes an empty library that only needs others
+// Reads the symbols of an ELF shared library and the libraries it needs, and writes an empty library that only
+// needs others
 public final class ElfFile {
     private static final int ELF_MAGIC = 0x464c457f;
     private static final int CLASS_32 = 1;
@@ -29,6 +30,7 @@ public final class ElfFile {
     private static final int SHT_HASH = 5;
     private static final int SHT_DYNAMIC = 6;
     private static final int SHT_DYNSYM = 11;
+    private static final int SHN_UNDEF = 0;
     private static final int SHF_WRITE = 1;
     private static final int SHF_ALLOC = 2;
     private static final long DT_NULL = 0;
@@ -101,6 +103,32 @@ public final class ElfFile {
                 needed.add(readString(channel, stringTableOffset + nameOffset));
             }
             return needed;
+        }
+    }
+
+    // Whether the library has the symbol itself and doesn't just import it
+    public static boolean definesSymbol(File file, String symbol) throws IOException {
+        byte[] symbolName = symbol.getBytes(StandardCharsets.UTF_8);
+        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+            FileChannel channel = input.getChannel();
+            Header header = readHeader(channel, file);
+            boolean is64 = header.is64;
+            for (int i = 0; i < header.sectionHeaderCount; i++) {
+                ByteBuffer section = readSectionHeader(channel, header, i);
+                if (section.getInt(4) != SHT_DYNSYM) {
+                    continue;
+                }
+                ByteBuffer symbols = readSection(channel, header, section);
+                ByteBuffer names = readSection(channel, header, readSectionHeader(channel, header, section.getInt(is64 ? 40 : 24)));
+                int symbolSize = is64 ? 24 : 16;
+                for (int position = 0; position + symbolSize <= symbols.limit(); position += symbolSize) {
+                    int sectionIndex = symbols.getShort(position + (is64 ? 6 : 14));
+                    if (sectionIndex != SHN_UNDEF && hasString(names, symbols.getInt(position), symbolName)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
     }
 
@@ -224,6 +252,9 @@ public final class ElfFile {
         long programHeaderOffset;
         int programHeaderSize;
         int programHeaderCount;
+        long sectionHeaderOffset;
+        int sectionHeaderSize;
+        int sectionHeaderCount;
     }
 
     private static Header readHeader(FileChannel channel, File file) throws IOException {
@@ -244,7 +275,34 @@ public final class ElfFile {
         header.flags = buffer.getInt(header.is64 ? 48 : 36);
         header.programHeaderSize = buffer.getShort(header.is64 ? 54 : 42) & 0xffff;
         header.programHeaderCount = buffer.getShort(header.is64 ? 56 : 44) & 0xffff;
+        header.sectionHeaderOffset = header.is64 ? buffer.getLong(40) : unsigned(buffer.getInt(32));
+        header.sectionHeaderSize = buffer.getShort(header.is64 ? 58 : 46) & 0xffff;
+        header.sectionHeaderCount = buffer.getShort(header.is64 ? 60 : 48) & 0xffff;
         return header;
+    }
+
+    private static ByteBuffer readSectionHeader(FileChannel channel, Header header, int index) throws IOException {
+        return read(channel, header.sectionHeaderOffset + (long) index * header.sectionHeaderSize, header.is64 ? 64 : 40,
+                header.order);
+    }
+
+    private static ByteBuffer readSection(FileChannel channel, Header header, ByteBuffer sectionHeader) throws IOException {
+        long offset = header.is64 ? sectionHeader.getLong(24) : unsigned(sectionHeader.getInt(16));
+        long size = header.is64 ? sectionHeader.getLong(32) : unsigned(sectionHeader.getInt(20));
+        return read(channel, offset, (int) size, header.order);
+    }
+
+    // Strings of a table end with a zero byte
+    private static boolean hasString(ByteBuffer table, int offset, byte[] value) {
+        if (offset < 0 || offset >= table.limit() - value.length || table.get(offset + value.length) != 0) {
+            return false;
+        }
+        for (int i = 0; i < value.length; i++) {
+            if (table.get(offset + i) != value[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int appendString(ByteArrayOutputStream strings, String value) {
@@ -339,6 +397,9 @@ public final class ElfFile {
     }
 
     private static ByteBuffer read(FileChannel channel, long offset, int size, ByteOrder order) throws IOException {
+        if (offset < 0 || size < 0 || offset > channel.size() - size) {
+            throw new IOException("ELF file refers to " + size + " bytes at " + offset + " and has only " + channel.size());
+        }
         ByteBuffer buffer = ByteBuffer.allocate(size).order(order);
         while (buffer.hasRemaining()) {
             if (channel.read(buffer, offset + buffer.position()) <= 0) {
