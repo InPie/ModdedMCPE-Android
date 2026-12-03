@@ -76,6 +76,16 @@ public class GameExitCheckTest {
     }
 
     @Test
+    public void killsForMemoryAreRecognized() {
+        assertEquals(REASON_LOW_MEMORY, GameExitCheck.reasonOf(REASON_SIGNALED, SIGKILL, null, false));
+        assertEquals(REASON_SIGNALED, GameExitCheck.reasonOf(REASON_SIGNALED, SIGKILL, null, true));
+        assertEquals(REASON_SIGNALED, GameExitCheck.reasonOf(REASON_SIGNALED, SIGABRT, null, false));
+        assertEquals(REASON_LOW_MEMORY, GameExitCheck.reasonOf(REASON_OTHER, 0, "MemoryLimiter:AnonSwap 3 GB", true));
+        assertEquals(REASON_OTHER, GameExitCheck.reasonOf(REASON_OTHER, 0, "remove task", true));
+        assertEquals(REASON_OTHER, GameExitCheck.reasonOf(REASON_OTHER, 0, null, true));
+    }
+
+    @Test
     public void anrIsDescribedByReasonAndMainThread() {
         String trace = "Subject: Input dispatching timed out (Waited 5003ms for MotionEvent)\n"
                 + "\n"

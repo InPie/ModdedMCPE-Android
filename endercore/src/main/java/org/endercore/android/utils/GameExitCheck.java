@@ -46,6 +46,8 @@ public final class GameExitCheck {
             "INITIALIZATION_FAILURE", "PERMISSION_CHANGE", "EXCESSIVE_RESOURCE_USAGE", "USER_REQUESTED",
             "USER_STOPPED", "DEPENDENCY_DIED", "OTHER", "FREEZER", "PACKAGE_STATE_CHANGE", "PACKAGE_UPDATED"
     };
+    // for Android 17+: a process over its memory limit ends with REASON_OTHER and this in the description
+    private static final String MEMORY_LIMITER = "MemoryLimiter";
     private static final String ANR_SUBJECT = "Subject:";
     private static final String ANR_MAIN_THREAD = "\n\"main\" ";
 
@@ -249,18 +251,22 @@ public final class GameExitCheck {
             byte[] trace = info != null && hasTrace(info.getReason()) ? readTrace(info) : null;
             boolean complete = info != null && (trace != null || !hasTrace(info.getReason()));
             if (complete || attempt == RECORD_ATTEMPTS) {
-                return info == null ? null
-                        : new ExitRecord(reasonOf(info), info.getStatus(), info.getImportance(), info.getDescription(), trace);
+                if (info == null) {
+                    return null;
+                }
+                int reason = reasonOf(info.getReason(), info.getStatus(), info.getDescription(),
+                        ActivityManager.isLowMemoryKillReportSupported());
+                return new ExitRecord(reason, info.getStatus(), info.getImportance(), info.getDescription(), trace);
             }
             SystemClock.sleep(RECORD_WAIT_MS);
         }
     }
 
-    // Some devices can't tell a kill for memory and record it as SIGKILL
-    @TargetApi(Build.VERSION_CODES.R)
-    private static int reasonOf(ApplicationExitInfo info) {
-        boolean killed = info.getReason() == ApplicationExitInfo.REASON_SIGNALED && info.getStatus() == SIGKILL;
-        return killed && !ActivityManager.isLowMemoryKillReportSupported() ? ApplicationExitInfo.REASON_LOW_MEMORY : info.getReason();
+    // Finds the kills for memory that are recorded differently. Some devices can't tell them from any other SIGKILL.
+    static int reasonOf(int reason, int status, String description, boolean reportsLowMemoryKills) {
+        boolean killed = reason == ApplicationExitInfo.REASON_SIGNALED && status == SIGKILL && !reportsLowMemoryKills;
+        boolean overLimit = reason == ApplicationExitInfo.REASON_OTHER && description != null && description.contains(MEMORY_LIMITER);
+        return killed || overLimit ? ApplicationExitInfo.REASON_LOW_MEMORY : reason;
     }
 
     private static boolean hasTrace(int reason) {
