@@ -1,7 +1,8 @@
 // Instance folders for the game code that finds its folders without asking Context. Java code and
 // NativeActivity get them from GameStorageContext, the rest is here:
 //  - 0.6 - 0.10 ask Environment.getExternalStorageDirectory() through JNI (0.11 already asks the activity
-//    for getExternalStoragePath). Their JNI calls go through a patched function table, see patchEnv.
+//    for getExternalStoragePath). Their JNI calls go through a patched function table, see patchEnv, or on
+//    x86 devices with ARM translation through a replaced function of the game, see patchGameCall.
 //  - 1.0 - 1.17 build paths of their files from AppPlatform_android::ANDROID_APPDATA_PATH,
 //    see setAppDataPath.
 
@@ -9,10 +10,13 @@
 #include <android/native_activity.h>
 #include <jni.h>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #define LOG_TAG "EnderCore-GameStoragePatch-Native"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
@@ -22,6 +26,10 @@ static const char* const APPDATA_PATH_SYMBOL = "_ZN19AppPlatform_android20ANDROI
 // std::string::assign(const char*) in libc++_shared.so, which 1.16+ link
 static const char* const LIBCXX_STRING_ASSIGN_SYMBOL =
         "_ZNSt6__ndk112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignEPKc";
+
+// _JNIEnv::CallStaticObjectMethod of jni.h, as the game library has it
+static const char* const CALL_STATIC_OBJECT_METHOD_SYMBOL =
+        "_ZN7_JNIEnv22CallStaticObjectMethodEP7_jclassP10_jmethodIDz";
 
 static std::string g_externalStorageRoot;
 
@@ -40,9 +48,14 @@ typedef jint (*AttachCurrentThreadFn)(JavaVM*, JNIEnv**, void*);
 static AttachCurrentThreadFn old_AttachCurrentThread = nullptr;
 static AttachCurrentThreadFn old_AttachCurrentThreadAsDaemon = nullptr;
 
-// Defined in endercore.cpp. A native bridge calls the functions of the JNI tables as x86 code, so they can't be
-// replaced there, and 0.6 - 0.10 keep their worlds in the real shared storage.
+// Defined in endercore.cpp
 bool runs_in_native_bridge();
+
+// From libsubstrate.so, null on arm64. The game versions that need it have no arm64 build.
+// Writes a jump to the replacement over the beginning of the function, which has to be writable by then.
+extern "C" __attribute__((weak)) void MSHookFunction(void* function, void* replacement, void** original);
+// The jump takes less
+static const size_t MAX_JUMP_SIZE = 32;
 
 // Logs and clears the Java exception a JNI call left, since the next JNI call must not find one pending
 static void clearException(JNIEnv* env, const char* where) {
@@ -271,6 +284,38 @@ static void patchVm(JavaVM* vm) {
     vm->functions = &g_vmTable;
 }
 
+// True for 0.11+, which ask the activity for the shared storage. AgentMainActivity answers them.
+static bool asksActivityForStorage(JNIEnv* env, jobject activity) {
+    jclass agentClass = env->GetObjectClass(activity);
+    jclass gameClass = env->GetSuperclass(agentClass);
+    bool asks = env->GetMethodID(gameClass, "getExternalStoragePath", "()Ljava/lang/String;") != nullptr;
+    env->ExceptionClear();
+    env->DeleteLocalRef(gameClass);
+    env->DeleteLocalRef(agentClass);
+    return asks;
+}
+
+// Under a native bridge the JNI tables have to stay as they are: x86 code calls them too and can't run ARM
+// functions. There new_CallStaticObjectMethod replaces the function that the game itself calls the table with.
+// 0.6 - 0.10 use it once, to ask for the shared storage.
+static void patchGameCall(JNIEnv* env, void* gameLibrary) {
+    void* gameFunction = gameLibrary ? dlsym(gameLibrary, CALL_STATIC_OBJECT_METHOD_SYMBOL) : nullptr;
+    uintptr_t address = reinterpret_cast<uintptr_t>(gameFunction);
+    uintptr_t pageMask = ~(static_cast<uintptr_t>(getpagesize()) - 1);
+    char* start = reinterpret_cast<char*>(address & pageMask);
+    char* end = reinterpret_cast<char*>((address + MAX_JUMP_SIZE) & pageMask) + getpagesize();
+    if (!gameFunction || !MSHookFunction
+        || mprotect(start, end - start, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("The call of the game can't be replaced, it gets the real shared storage.");
+        return;
+    }
+
+    old_CallStaticObjectMethodV = env->functions->CallStaticObjectMethodV;
+    MSHookFunction(gameFunction, reinterpret_cast<void*>(new_CallStaticObjectMethod), nullptr);
+    mprotect(start, end - start, PROT_READ | PROT_EXEC);
+    __builtin___clear_cache(start, end);
+}
+
 // Absolute path of the java.io.File that a method of the activity returns. The method takes no arguments
 // or a String, which gets null. Empty if there is no such method or it returned no file.
 static std::string getActivityPath(JNIEnv* env, jobject activity, const char* method, const char* signature,
@@ -375,5 +420,7 @@ void game_storage_patch_activity(ANativeActivity* activity, void* gameLibrary) {
     if (!runs_in_native_bridge()) {
         patchVm(activity->vm);
         patchEnv(env);
+    } else if (!asksActivityForStorage(env, activity->clazz)) {
+        patchGameCall(env, gameLibrary);
     }
 }
