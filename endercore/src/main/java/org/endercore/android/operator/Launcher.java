@@ -136,9 +136,7 @@ public final class Launcher {
                     if (path.exists()) {
                         Log.d(TAG, "Patching: " + dexLibName);
                         listener.onLoadJavaLibrary(dexLibName);
-                        if (!path.setReadOnly()) { // Android 15 fix
-                            throw new LauncherException("Unable to set file to read-only: " + path.getAbsolutePath());
-                        }
+                        FileUtils.makeReadOnly(path);
                         Patcher.patchDexFile(context.getClassLoader(), path.getAbsolutePath(), fileEnvironment.getCodeCacheDirPathForDexOpt());
                         patchDexPath.add(path.getAbsolutePath());
                         path.setWritable(true);
@@ -150,9 +148,7 @@ public final class Launcher {
                     Log.d(TAG, "Patching CrackedLicense.dex...");
                     File licenseCrackerDex = new File(fileEnvironment.getCodeCacheDirPathForDex(), NAME_CRACKER_DEX);
                     FileUtils.copy(context.getAssets().open(ASSETS_FILE_CRACKER_DEX), licenseCrackerDex);
-                    if (!licenseCrackerDex.setReadOnly()) { // Android 15 fix
-                        throw new LauncherException("Unable to set file to read-only: " + licenseCrackerDex.getAbsolutePath());
-                    }
+                    FileUtils.makeReadOnly(licenseCrackerDex);
                     listener.onLoadJavaLibrary(NAME_CRACKER_DEX);
                     Patcher.patchDexFile(context.getClassLoader(), licenseCrackerDex.getAbsolutePath(), fileEnvironment.getCodeCacheDirPathForDexOpt());
                     patchDexPath.add(licenseCrackerDex.getAbsolutePath());
@@ -389,9 +385,7 @@ public final class Launcher {
             File dir = new File(fileEnvironment.getCodeCacheDirPathForDex());
             File agentDexFile = new File(dir, NAME_AGENT_DEX);
             FileUtils.copy(context.getAssets().open(ASSETS_FILE_AGENT_DEX), agentDexFile);
-            if (!agentDexFile.setReadOnly()) { // Android 15 fix
-                throw new LauncherException("Unable to set file to read-only: " + agentDexFile.getAbsolutePath());
-            }
+            FileUtils.makeReadOnly(agentDexFile);
             Patcher.patchDexFile(context.getClassLoader(), agentDexFile.getAbsolutePath(), fileEnvironment.getCodeCacheDirPathForDexOpt());
             patchDexPath.add(agentDexFile.getAbsolutePath());
             DexClassLoader dexClassLoader = new DexClassLoader(agentDexFile.getAbsolutePath(), dir.getAbsolutePath(), null, context.getClass().getClassLoader());
@@ -498,8 +492,11 @@ public final class Launcher {
     // the instance folder, so a generated library needs them all and points DT_RUNPATH there.
     private void loadLibraryGroup(File nativeLibDir, List<String> group) throws IOException {
         File groupLibrary = new File(nativeLibDir, NAME_GAME_GROUP);
+        // The one of the previous launch is read-only
+        FileUtils.removeFiles(groupLibrary);
         ElfFile.writeNeedingLibrary(groupLibrary, new File(nativeLibDir, NAME_MINECRAFTPE), NAME_GAME_GROUP,
                 nativeLibDir.getAbsolutePath(), group);
+        FileUtils.makeReadOnly(groupLibrary);
         listener.onLoadNativeLibrary(NAME_GAME_GROUP);
         System.load(groupLibrary.getAbsolutePath());
     }

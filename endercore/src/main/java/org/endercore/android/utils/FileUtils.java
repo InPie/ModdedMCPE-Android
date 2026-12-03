@@ -68,6 +68,12 @@ public final class FileUtils {
         }
     }
 
+    // Android 14+ loads dex files only if they can't be written, and with targetSdk 37 also the libraries of System.load
+    public static void makeReadOnly(File file) throws IOException {
+        if (!file.setReadOnly())
+            throw new IOException("Failed to make read-only: " + file.getAbsolutePath() + ".");
+    }
+
     public static void writeAtomic(File target, String content) throws IOException {
         File temp = File.createTempFile(target.getName() + ".", ".tmp", target.getAbsoluteFile().getParentFile());
         try {
