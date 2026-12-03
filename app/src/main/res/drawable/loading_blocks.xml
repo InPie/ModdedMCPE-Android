@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Blocks of the game loading screen. A cycle has four equal phases:
+    1. the whole square shrinks to the bottom left block;
+    2. the bottom right block falls from the top;
+    3. the top left block grows down from the top edge;
+    4. the top right block grows the same way, and the square is whole again.
+    The blocks overlap by half a unit, otherwise thin lines show between them when the size in pixels is odd.
+-->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="48dp"
+            android:height="48dp"
+            android:viewportWidth="48"
+            android:viewportHeight="48">
+            <!-- Shrinks to the bottom left block and stays there for the rest of the cycle -->
+            <group
+                android:name="whole"
+                android:pivotY="48">
+                <path
+                    android:fillColor="@color/mc_green_loading"
+                    android:pathData="M0,0H48V48H0Z" />
+            </group>
+            <group
+                android:name="bottomRight"
+                android:translateY="-48">
+                <path
+                    android:fillColor="@color/mc_green_loading"
+                    android:pathData="M23.5,24H48V48H23.5Z" />
+            </group>
+            <group
+                android:name="topLeft"
+                android:scaleY="0">
+                <path
+                    android:fillColor="@color/mc_green_loading"
+                    android:pathData="M0,0H24V24.5H0Z" />
+            </group>
+            <group
+                android:name="topRight"
+                android:scaleY="0">
+                <path
+                    android:fillColor="@color/mc_green_loading"
+                    android:pathData="M23.5,0H48V24.5H23.5Z" />
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <target android:name="whole">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="932"
+                android:interpolator="@android:anim/linear_interpolator"
+                android:repeatCount="infinite">
+                <propertyValuesHolder
+                    android:propertyName="scaleX"
+                    android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="1" />
+                    <keyframe android:fraction="0.25" android:value="0.5" />
+                    <keyframe android:fraction="1" android:value="0.5" />
+                </propertyValuesHolder>
+                <propertyValuesHolder
+                    android:propertyName="scaleY"
+                    android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="1" />
+                    <keyframe android:fraction="0.25" android:value="0.5" />
+                    <keyframe android:fraction="1" android:value="0.5" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+
+    <target android:name="bottomRight">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="932"
+                android:interpolator="@android:anim/linear_interpolator"
+                android:repeatCount="infinite">
+                <!-- Waits above the square in the first phase, out of sight -->
+                <propertyValuesHolder
+                    android:propertyName="translateY"
+                    android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="-48" />
+                    <keyframe android:fraction="0.249" android:value="-48" />
+                    <keyframe android:fraction="0.25" android:value="-24" />
+                    <keyframe android:fraction="0.5" android:value="0" />
+                    <keyframe android:fraction="1" android:value="0" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+
+    <target android:name="topLeft">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="932"
+                android:interpolator="@android:anim/linear_interpolator"
+                android:repeatCount="infinite">
+                <propertyValuesHolder
+                    android:propertyName="scaleY"
+                    android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="0" />
+                    <keyframe android:fraction="0.5" android:value="0" />
+                    <keyframe android:fraction="0.75" android:value="1" />
+                    <keyframe android:fraction="1" android:value="1" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+
+    <target android:name="topRight">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="932"
+                android:interpolator="@android:anim/linear_interpolator"
+                android:repeatCount="infinite">
+                <propertyValuesHolder
+                    android:propertyName="scaleY"
+                    android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="0" />
+                    <keyframe android:fraction="0.75" android:value="0" />
+                    <keyframe android:fraction="1" android:value="1" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+</animated-vector>
