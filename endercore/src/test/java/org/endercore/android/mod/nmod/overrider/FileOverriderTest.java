@@ -32,8 +32,10 @@ public class FileOverriderTest {
     public void overrideLeavingAssetsIsRejected() throws Exception {
         File root = new File(folder.getRoot(), "mod/assets");
         File assets = new File(folder.getRoot(), "cache/assets");
-        TestFiles.write(new File(root, "../escaped.txt"), "escaped");
+        // Linux follows ".." only from a folder that exists
+        root.mkdirs();
         assets.mkdirs();
+        TestFiles.write(new File(root, "../escaped.txt"), "escaped");
 
         assertThrows(IOException.class, () -> new FileOverrider(assets).performOverride(root, "../escaped.txt", null));
 
