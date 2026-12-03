@@ -2,7 +2,7 @@ apply plugin: 'com.android.library'
 
 android {
     namespace = "net.listerily.endercore"
-    compileSdk 36 // Android 16
+    compileSdk 37 // Android 17
 
     defaultConfig {
         minSdk 25

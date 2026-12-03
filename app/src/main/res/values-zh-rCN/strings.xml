@@ -16,6 +16,8 @@
     <string name="app_game_crashed">游戏崩溃了</string>
     <string name="app_game_froze">游戏无响应</string>
     <string name="app_game_low_memory">游戏内存不足。请关闭其他应用后重新启动游戏。</string>
+    <string name="dialog_local_network_title">局域网联机</string>
+    <string name="dialog_local_network_message">接下来 Android 会询问是否允许访问附近的设备。允许后，游戏才能看到同一 Wi-Fi 下好友的世界和服务器。通过互联网联机不需要此权限。</string>
     <string name="app_text_divider">|</string>
     <string name="app_name">Modded MCPE</string>
     <string name="app_copy">复制</string>

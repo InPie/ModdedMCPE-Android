@@ -7,6 +7,7 @@ import android.os.Message
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import me.effently.moddedmcpe.utils.LocalNetworkPermission
 import org.endercore.android.EnderCore
 import org.endercore.android.exception.LauncherException
 import org.endercore.android.interf.implemented.InitializationListener
@@ -20,6 +21,8 @@ import java.io.StringWriter
 class InitializingActivity : AppCompatActivity() {
     @Volatile
     private var resolutionScale = 1f
+    private val localNetworkPermission = LocalNetworkPermission(this, ::loadGame)
+    private var loading = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,6 +32,13 @@ class InitializingActivity : AppCompatActivity() {
                 Toast.makeText(this@InitializingActivity, R.string.app_loading_summary, Toast.LENGTH_LONG).show()
             }
         })
+        localNetworkPermission.ask()
+    }
+
+    private fun loadGame() {
+        // The answer can come to a recreated activity, which hasn't waited for it
+        if (loading) return
+        loading = true
         object : Thread() {
             override fun run() {
                 super.run()

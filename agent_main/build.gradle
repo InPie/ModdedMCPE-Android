@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "com.mojang.minecraftpe"
-    compileSdk 36 // Android 16
+    compileSdk 37 // Android 17
 
     defaultConfig {
         minSdk 25

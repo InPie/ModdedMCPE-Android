@@ -14,7 +14,7 @@ android {
      * means your app can use the API features included in this API level and lower.
      */
     namespace = "me.effently.moddedmcpe"
-    compileSdk 36 // Android 16
+    compileSdk 37 // Android 17
 
     /**
      * The defaultConfig block encapsulates default settings and entries for all build variants, and
@@ -32,7 +32,7 @@ android {
         minSdk 25
 
         // Specifies the API level used to test the app.
-        targetSdk 36
+        targetSdk 37
 
         // Defines the version number of your app.
         versionCode 5
