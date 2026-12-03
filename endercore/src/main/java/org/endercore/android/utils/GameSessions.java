@@ -4,17 +4,20 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-// A file per game process. The process writes who it is when a launch starts, appends its crash reports
-// below and deletes the file when the game closes normally. The launcher reads what is left once the
-// process is gone.
+// A file per game process. The process writes who it is when a launch starts, marks whether the player sees it,
+// appends its crash reports below and deletes the file when the game closes normally. The launcher reads what is
+// left once the process is gone.
 public final class GameSessions {
     private static final String EXTENSION = ".txt";
+    private static final String KEY_ON_SCREEN = "on_screen";
+    private static final String KEY_LOW_MEMORY = "low_memory";
     private static final String KEY_PID = "pid";
     private static final String KEY_PROCESS = "process";
     private static final String KEY_INSTANCE = "instance";
@@ -22,6 +25,8 @@ public final class GameSessions {
     private static final String KEY_STARTED = "started";
     private static final char KEY_SEPARATOR = '=';
     private static final char LINE_END = '\n';
+    private static final String MARK_SET = "1";
+    private static final String MARK_CLEAR = "0";
     // An empty line ends the header, the reports follow it
     private static final String HEADER_END = "\n\n";
 
@@ -35,7 +40,7 @@ public final class GameSessions {
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IOException("Failed to create " + dir.getAbsolutePath());
         }
-        StringBuilder header = new StringBuilder();
+        StringBuilder header = new StringBuilder(marks(false, false));
         appendLine(header, KEY_PID, pid);
         appendLine(header, KEY_PROCESS, processName);
         appendLine(header, KEY_INSTANCE, instanceId);
@@ -51,6 +56,25 @@ public final class GameSessions {
     // For a process that the launcher ends itself
     public void close(int pid) {
         new File(dir, pid + EXTENSION).delete();
+    }
+
+    // onScreen: the player sees the process. lowMemory: the system has warned that it may close even such a process.
+    public static void setMarks(File file, boolean onScreen, boolean lowMemory) throws IOException {
+        if (!file.exists()) {
+            return;
+        }
+        try (RandomAccessFile output = new RandomAccessFile(file, "rw")) {
+            output.write(marks(onScreen, lowMemory).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    // The first lines of the file. Their length never changes, so new ones are written over the old ones, which works
+    // even on full storage.
+    private static String marks(boolean onScreen, boolean lowMemory) {
+        StringBuilder lines = new StringBuilder();
+        appendLine(lines, KEY_ON_SCREEN, onScreen ? MARK_SET : MARK_CLEAR);
+        appendLine(lines, KEY_LOW_MEMORY, lowMemory ? MARK_SET : MARK_CLEAR);
+        return lines.toString();
     }
 
     // A session that has been closed takes no reports
@@ -94,8 +118,9 @@ public final class GameSessions {
             }
         }
         try {
-            return new Session(file, Integer.parseInt(values.get(KEY_PID)), values.get(KEY_PROCESS),
-                    values.get(KEY_INSTANCE), values.get(KEY_GAME_VERSION), Long.parseLong(values.get(KEY_STARTED)), report);
+            return new Session(file, MARK_SET.equals(values.get(KEY_ON_SCREEN)), MARK_SET.equals(values.get(KEY_LOW_MEMORY)),
+                    Integer.parseInt(values.get(KEY_PID)), values.get(KEY_PROCESS), values.get(KEY_INSTANCE),
+                    values.get(KEY_GAME_VERSION), Long.parseLong(values.get(KEY_STARTED)), report);
         } catch (NumberFormatException e) {
             throw new IOException("Not a game session: " + file.getAbsolutePath(), e);
         }
@@ -107,6 +132,8 @@ public final class GameSessions {
 
     public static final class Session {
         public final File file;
+        public final boolean onScreen;
+        public final boolean lowMemory;
         public final int pid;
         public final String processName;
         public final String instanceId;
@@ -115,9 +142,11 @@ public final class GameSessions {
         // Crash reports the process wrote, empty when there are none
         public final String report;
 
-        Session(File file, int pid, String processName, String instanceId, String gameVersion, long started,
-                String report) {
+        Session(File file, boolean onScreen, boolean lowMemory, int pid, String processName, String instanceId,
+                String gameVersion, long started, String report) {
             this.file = file;
+            this.onScreen = onScreen;
+            this.lowMemory = lowMemory;
             this.pid = pid;
             this.processName = processName;
             this.instanceId = instanceId;

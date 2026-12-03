@@ -44,6 +44,31 @@ public class GameSessionsTest {
         assertEquals("0.6.1", session.gameVersion);
         assertTrue(session.started >= before && session.started <= System.currentTimeMillis());
         assertEquals("", session.report);
+        assertFalse(session.onScreen);
+        assertFalse(session.lowMemory);
+    }
+
+    @Test
+    public void marksAreChangedInPlace() throws Exception {
+        File file = sessions.start(4321, PROCESS, INSTANCE, "0.6.1");
+        GameSessions.appendReport(file, "signal 6 (SIGABRT)\n");
+        long length = file.length();
+
+        GameSessions.setMarks(file, true, false);
+
+        assertMarks(file, true, false);
+        GameSessions.setMarks(file, false, true);
+        assertMarks(file, false, true);
+        assertEquals(length, file.length());
+        GameSessions.Session session = GameSessions.read(file);
+        assertEquals(4321, session.pid);
+        assertEquals("signal 6 (SIGABRT)", session.report);
+    }
+
+    private static void assertMarks(File file, boolean onScreen, boolean lowMemory) throws IOException {
+        GameSessions.Session session = GameSessions.read(file);
+        assertEquals(onScreen, session.onScreen);
+        assertEquals(lowMemory, session.lowMemory);
     }
 
     @Test
@@ -59,11 +84,12 @@ public class GameSessionsTest {
     }
 
     @Test
-    public void closedSessionTakesNoReports() throws Exception {
+    public void closedSessionStaysClosed() throws Exception {
         File file = sessions.start(4321, PROCESS, INSTANCE, "0.6.1");
         assertTrue(file.delete());
 
         GameSessions.appendReport(file, "signal 6 (SIGABRT)\n");
+        GameSessions.setMarks(file, true, false);
 
         assertFalse(file.exists());
         assertTrue(sessions.list().isEmpty());

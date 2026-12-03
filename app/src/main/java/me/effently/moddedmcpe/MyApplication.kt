@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ServiceConnection
 import android.graphics.Color
@@ -62,6 +63,13 @@ class MyApplication : Application() {
         }
     }
 
+    // for Android 7 - 13: the last warning before the system closes what is on the screen
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) CrashHandler.getInstance().setLowMemory()
+    }
+
     override fun onCreate() {
         super.onCreate()
         CrashHandler.getInstance().init(this, FatalActivity::class.java)
@@ -79,6 +87,7 @@ class MyApplication : Application() {
 
             override fun onActivityStarted(activity: Activity) {}
             override fun onActivityResumed(activity: Activity) {
+                CrashHandler.getInstance().setOnScreen(true)
                 if (isAgentActivity(activity)) {
                     installXboxPatchIfNeeded(activity)
                     minecraftActivityRef = WeakReference(activity)
@@ -89,6 +98,9 @@ class MyApplication : Application() {
             }
 
             override fun onActivityPaused(activity: Activity) {
+                // The loading screen and the windows of the game finish with the game right behind them
+                val givesWayToGame = activity.isFinishing && !isAgentActivity(activity)
+                if (!givesWayToGame) CrashHandler.getInstance().setOnScreen(false)
                 if (isAgentActivity(activity)) {
                     removeButtonManager()
                 } else if (isLauncherProcess()) {

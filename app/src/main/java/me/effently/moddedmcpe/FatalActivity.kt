@@ -16,11 +16,15 @@ import kotlinx.coroutines.withContext
 import me.effently.moddedmcpe.BuildConfig
 import me.effently.moddedmcpe.ui.applySystemInsetsAsPadding
 import me.effently.moddedmcpe.utils.ReportArchive
+import me.effently.moddedmcpe.utils.advice
+import me.effently.moddedmcpe.utils.freeStorageText
+import me.effently.moddedmcpe.utils.title
 import org.endercore.android.EnderCore
 import org.endercore.android.operator.instance.InstanceOperator
 import org.endercore.android.operator.instance.model.GameInstance
 import org.endercore.android.utils.CPUArch
 import org.endercore.android.utils.LaunchContext
+import org.endercore.android.utils.Shortage
 import java.io.File
 import java.io.IOException
 
@@ -32,13 +36,20 @@ class FatalActivity : AppCompatActivity() {
     private var currentAbi: String? = null
     private var abisFull: String? = null
     private var reportDir: File? = null
+    private var shortage: Shortage? = null
+    private var freeStorage: String? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_fatal)
         findViewById<View>(R.id.fatal_root).applySystemInsetsAsPadding()
-        message = intent.getStringExtra(TAG_FATAL_MESSAGES)
-        if (message == null) return
-        intent.getStringExtra(TAG_FATAL_TITLE)?.let { findViewById<TextView>(R.id.textViewFatalTitle).text = it }
+        val details = intent.getStringExtra(TAG_FATAL_MESSAGES) ?: return
+        message = details
+        shortage = intent.getStringExtra(TAG_SHORTAGE)?.let { Shortage.valueOf(it) }
+            ?: Shortage.find(details, filesDir.usableSpace)
+        freeStorage = freeStorageText(this)
+        val title = shortage?.title(this) ?: intent.getStringExtra(TAG_FATAL_TITLE)
+        title?.let { findViewById<TextView>(R.id.textViewFatalTitle).text = it }
+        shortage?.let { findViewById<TextView>(R.id.textViewFatalSummary).text = it.advice(this) }
         reportDir = intent.getStringExtra(TAG_REPORT_DIR)?.let { File(it) }
         val gamePackageManager = EnderCore.instance.gamePackageManager
         val options = EnderCore.instance.optionsManager
@@ -112,6 +123,8 @@ class FatalActivity : AppCompatActivity() {
                Use NMods: $useNMods
                Current ABI: $currentAbi
                Supported ABIs: $abisFull
+               Free Storage: $freeStorage
+               Shortage: ${shortage ?: "none"}
                -----------------------
                
                """.trimIndent()
@@ -145,6 +158,8 @@ class FatalActivity : AppCompatActivity() {
     companion object {
         const val TAG_FATAL_MESSAGES = "FATAL_MESSAGES"
         const val TAG_FATAL_TITLE = "FATAL_TITLE"
+        // Name of the Shortage behind the error. Without it the message is searched for one.
+        const val TAG_SHORTAGE = "SHORTAGE"
         // Folder with the files of a game crash
         const val TAG_REPORT_DIR = "REPORT_DIR"
         private const val TAG = "Modded-MCPE-Fatal"

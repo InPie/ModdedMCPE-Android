@@ -22,6 +22,8 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
     private Class<?> fatalActivityClass;
     // Only in the game process. Crashes are written into it, and the launcher shows them once the process is gone.
     private volatile File gameSession;
+    private boolean onScreen;
+    private boolean lowMemory;
 
     private CrashHandler() {}
 
@@ -40,12 +42,35 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
         Log.d(TAG, "Java crash handler initialized");
     }
 
-    public void startGameSession(IFileEnvironment fileEnvironment, String gameVersion) {
+    public synchronized void startGameSession(IFileEnvironment fileEnvironment, String gameVersion) {
         try {
             gameSession = new GameSessions(new File(fileEnvironment.getGameSessionsDirPath())).start(
                     android.os.Process.myPid(), getProcessName(), fileEnvironment.getActiveWorkspaceId(), gameVersion);
         } catch (IOException e) {
             Log.e(TAG, "Failed to start the game session", e);
+        }
+        updateMarks();
+    }
+
+    public synchronized void setOnScreen(boolean onScreen) {
+        this.onScreen = onScreen;
+        updateMarks();
+    }
+
+    public synchronized void setLowMemory() {
+        lowMemory = true;
+        updateMarks();
+    }
+
+    private void updateMarks() {
+        File session = gameSession;
+        if (session == null) {
+            return;
+        }
+        try {
+            GameSessions.setMarks(session, onScreen, lowMemory);
+        } catch (IOException e) {
+            Log.w(TAG, "Failed to update " + session, e);
         }
     }
 
@@ -76,15 +101,19 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
 
     @Override
     public void uncaughtException(Thread t, Throwable e) {
-        boolean reported = report(e);
-        // Before Android 9 the system shows its own window about every crash, on top of the launcher's
-        if (reported && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            Log.e(TAG, "Uncaught exception in thread " + t.getName(), e);
-        } else if (defaultHandler != null) {
-            defaultHandler.uncaughtException(t, e);
+        try {
+            boolean reported = report(e);
+            // Before Android 9 the system shows its own window about every crash, on top of the launcher's
+            if (reported && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                Log.e(TAG, "Uncaught exception in thread " + t.getName(), e);
+            } else if (defaultHandler != null) {
+                defaultHandler.uncaughtException(t, e);
+            }
+        } finally {
+            // Without memory the report can fail too
+            android.os.Process.killProcess(android.os.Process.myPid());
+            System.exit(1);
         }
-        android.os.Process.killProcess(android.os.Process.myPid());
-        System.exit(1);
     }
 
     // Returns whether the player will see the report
@@ -95,15 +124,16 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
         String stackTrace = sw.toString();
 
         File session = gameSession;
-        if (session != null) {
-            try {
-                GameSessions.appendReport(session, stackTrace);
-                return true;
-            } catch (IOException ioException) {
-                Log.e(TAG, "Failed to write the crash into the game session", ioException);
-            }
+        if (session == null) {
+            return startFatalActivity(stackTrace);
         }
-        return startFatalActivity(stackTrace);
+        try {
+            GameSessions.appendReport(session, stackTrace);
+        } catch (IOException ioException) {
+            // Full storage has place for the beginning, and the launcher shows that
+            Log.e(TAG, "Failed to write the whole crash into the game session", ioException);
+        }
+        return true;
     }
 
     private boolean startFatalActivity(String message) {

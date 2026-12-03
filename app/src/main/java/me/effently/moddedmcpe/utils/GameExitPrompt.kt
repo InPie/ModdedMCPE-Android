@@ -66,9 +66,11 @@ class GameExitPrompt {
     }
 
     private fun show(activity: Activity, result: GameExitCheck.Result) {
-        if (result.kind == GameExitCheck.KIND_LOW_MEMORY) {
+        val shortage = result.shortage
+        if (result.kind == GameExitCheck.KIND_CLOSED) {
             AlertDialog.Builder(activity)
-                .setMessage(R.string.app_game_low_memory)
+                .setTitle(shortage?.title(activity))
+                .setMessage(shortage?.advice(activity) ?: activity.getString(R.string.app_game_closed))
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
             return
@@ -78,6 +80,7 @@ class GameExitPrompt {
             Intent(activity, FatalActivity::class.java)
                 .putExtra(FatalActivity.TAG_FATAL_TITLE, activity.getString(title))
                 .putExtra(FatalActivity.TAG_FATAL_MESSAGES, result.details)
+                .putExtra(FatalActivity.TAG_SHORTAGE, shortage?.name)
                 .putExtra(FatalActivity.TAG_REPORT_DIR, result.reportDir?.path)
                 .putExtra(LaunchContext.EXTRA_INSTANCE_ID, result.instanceId)
         )

@@ -17,7 +17,11 @@
     <string name="app_fatal_message_summary">Произошла критическая ошибка. Пожалуйста, проанализируйте эту ошибку или отправьте ее разработчикам.</string>
     <string name="app_game_crashed">Игра завершилась с ошибкой</string>
     <string name="app_game_froze">Игра перестала отвечать</string>
-    <string name="app_game_low_memory">Игре не хватило оперативной памяти. Закройте другие приложения и запустите её снова.</string>
+    <string name="app_game_closed">Игра неожиданно завершилась</string>
+    <string name="app_low_memory_title">Не хватило оперативной памяти</string>
+    <string name="app_low_memory_message">Закройте другие приложения и попробуйте снова. Ещё помогает меньшая дальность прорисовки в настройках игры.</string>
+    <string name="app_low_storage_title">Не хватает места на устройстве</string>
+    <string name="app_low_storage_message">Осталось %1$s. Удалите что-нибудь ненужное и попробуйте снова.</string>
     <string name="dialog_local_network_title">Игра по локальной сети</string>
     <string name="dialog_local_network_message">Сейчас Android спросит про устройства поблизости. С этим разрешением игра видит миры друзей и серверы в вашей сети Wi-Fi. Игра через интернет работает и без него.</string>
     <string name="app_copy">Копировать</string>

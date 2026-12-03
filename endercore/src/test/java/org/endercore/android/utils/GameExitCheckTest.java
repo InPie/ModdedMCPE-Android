@@ -1,8 +1,5 @@
 package org.endercore.android.utils;
 
-import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED;
-import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
-import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
 import static android.app.ApplicationExitInfo.REASON_ANR;
 import static android.app.ApplicationExitInfo.REASON_CRASH;
 import static android.app.ApplicationExitInfo.REASON_CRASH_NATIVE;
@@ -10,11 +7,13 @@ import static android.app.ApplicationExitInfo.REASON_EXIT_SELF;
 import static android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE;
 import static android.app.ApplicationExitInfo.REASON_LOW_MEMORY;
 import static android.app.ApplicationExitInfo.REASON_OTHER;
+import static android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE;
 import static android.app.ApplicationExitInfo.REASON_SIGNALED;
+import static android.app.ApplicationExitInfo.REASON_UNKNOWN;
 import static android.app.ApplicationExitInfo.REASON_USER_REQUESTED;
+import static org.endercore.android.utils.GameExitCheck.KIND_CLOSED;
 import static org.endercore.android.utils.GameExitCheck.KIND_CRASH;
 import static org.endercore.android.utils.GameExitCheck.KIND_FREEZE;
-import static org.endercore.android.utils.GameExitCheck.KIND_LOW_MEMORY;
 import static org.endercore.android.utils.GameExitCheck.KIND_NONE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -39,16 +38,26 @@ public class GameExitCheckTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
+    // The game was on the screen and wrote no report
     private static int kindOf(int reason, int status) {
-        return GameExitCheck.kindOf(reason, status, IMPORTANCE_FOREGROUND, false);
+        return GameExitCheck.kindOf(reason, status, true, false);
     }
 
     @Test
     public void normalExitsAreNotShown() {
         assertEquals(KIND_NONE, kindOf(REASON_EXIT_SELF, 0));
-        assertEquals(KIND_NONE, kindOf(REASON_SIGNALED, SIGKILL));
         assertEquals(KIND_NONE, kindOf(REASON_USER_REQUESTED, 0));
-        assertEquals(KIND_NONE, kindOf(REASON_OTHER, 0));
+        assertEquals(KIND_NONE, kindOf(REASON_PERMISSION_CHANGE, 0));
+    }
+
+    @Test
+    public void unexplainedExitIsShownForGameOnScreen() {
+        for (int reason : new int[]{REASON_UNKNOWN, REASON_LOW_MEMORY, REASON_OTHER}) {
+            assertEquals(KIND_CLOSED, GameExitCheck.kindOf(reason, 0, true, false));
+            assertEquals(KIND_NONE, GameExitCheck.kindOf(reason, 0, false, false));
+        }
+        assertEquals(KIND_CLOSED, GameExitCheck.kindOf(REASON_SIGNALED, SIGKILL, true, false));
+        assertEquals(KIND_NONE, GameExitCheck.kindOf(REASON_SIGNALED, SIGKILL, false, false));
     }
 
     @Test
@@ -63,16 +72,9 @@ public class GameExitCheckTest {
 
     @Test
     public void reportOfTheGameProcessMeansCrash() {
-        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_EXIT_SELF, 0, IMPORTANCE_CACHED, true));
-        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_USER_REQUESTED, 0, IMPORTANCE_FOREGROUND, true));
-        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_ANR, 0, IMPORTANCE_FOREGROUND, true));
-    }
-
-    @Test
-    public void lowMemoryIsShownForGameOnScreen() {
-        assertEquals(KIND_LOW_MEMORY, GameExitCheck.kindOf(REASON_LOW_MEMORY, 0, IMPORTANCE_FOREGROUND, false));
-        assertEquals(KIND_LOW_MEMORY, GameExitCheck.kindOf(REASON_LOW_MEMORY, 0, IMPORTANCE_VISIBLE, false));
-        assertEquals(KIND_NONE, GameExitCheck.kindOf(REASON_LOW_MEMORY, 0, IMPORTANCE_CACHED, false));
+        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_EXIT_SELF, 0, false, true));
+        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_USER_REQUESTED, 0, true, true));
+        assertEquals(KIND_CRASH, GameExitCheck.kindOf(REASON_ANR, 0, true, true));
     }
 
     @Test

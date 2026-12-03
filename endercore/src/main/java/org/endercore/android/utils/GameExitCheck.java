@@ -22,12 +22,13 @@ import java.util.List;
 
 // Runs in the launcher process. Goes through the game processes that ended without closing their session
 // and finds the exit the player should hear about. Android 11+ records why a process ended. Before that
-// only the reports the game process wrote itself are known, and an exit without one counts as normal.
+// only what the game process wrote into its session is known.
 public final class GameExitCheck {
     public static final int KIND_NONE = 0;
     public static final int KIND_CRASH = 1;
     public static final int KIND_FREEZE = 2;
-    public static final int KIND_LOW_MEMORY = 3;
+    // The game disappeared from the screen without a report
+    public static final int KIND_CLOSED = 3;
 
     private static final String TAG = "EnderCore-GameExitCheck";
     // The launcher screen can open while the system still takes a dump of the crashed process
@@ -63,13 +64,16 @@ public final class GameExitCheck {
 
     public static final class Result {
         public final int kind;
+        // What the game lacked, null when nothing points to that
+        public final Shortage shortage;
         public final String instanceId;
-        // Text for the error screen and the folder with the report, both null for KIND_LOW_MEMORY
+        // Text for the error screen and the folder with the report, both null for KIND_CLOSED
         public final String details;
         public final File reportDir;
 
-        Result(int kind, String instanceId, String details, File reportDir) {
+        Result(int kind, Shortage shortage, String instanceId, String details, File reportDir) {
             this.kind = kind;
+            this.shortage = shortage;
             this.instanceId = instanceId;
             this.details = details;
             this.reportDir = reportDir;
@@ -80,14 +84,12 @@ public final class GameExitCheck {
     private static final class ExitRecord {
         final int reason;
         final int status;
-        final int importance;
         final String description;
         final byte[] trace;
 
-        ExitRecord(int reason, int status, int importance, String description, byte[] trace) {
+        ExitRecord(int reason, int status, String description, byte[] trace) {
             this.reason = reason;
             this.status = status;
-            this.importance = importance;
             this.description = description;
             this.trace = trace;
         }
@@ -146,7 +148,7 @@ public final class GameExitCheck {
 
     // What the player is told about an exit the system recorded. A game that wrote a crash report (hasReport) has
     // crashed, even if the player closed it first: it doesn't respond while the system takes a dump.
-    static int kindOf(int reason, int status, int importance, boolean hasReport) {
+    static int kindOf(int reason, int status, boolean onScreen, boolean hasReport) {
         if (hasReport) {
             return KIND_CRASH;
         }
@@ -157,17 +159,25 @@ public final class GameExitCheck {
                 return KIND_CRASH;
             case ApplicationExitInfo.REASON_ANR:
                 return KIND_FREEZE;
-            // The launcher ends an old game process with SIGKILL
             case ApplicationExitInfo.REASON_SIGNALED:
-                return status == SIGKILL ? KIND_NONE : KIND_CRASH;
+                return status == SIGKILL ? closedKind(onScreen) : KIND_CRASH;
             case ApplicationExitInfo.REASON_EXIT_SELF:
                 return status == 0 ? KIND_NONE : KIND_CRASH;
-            // A game in the background is closed silently, as any other app
-            case ApplicationExitInfo.REASON_LOW_MEMORY:
-                return importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE ? KIND_LOW_MEMORY : KIND_NONE;
-            default:
+            // The player closed the game, updated the launcher or changed its settings in the system
+            case ApplicationExitInfo.REASON_USER_REQUESTED:
+            case ApplicationExitInfo.REASON_USER_STOPPED:
+            case ApplicationExitInfo.REASON_PERMISSION_CHANGE:
+            case ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE:
+            case ApplicationExitInfo.REASON_PACKAGE_UPDATED:
                 return KIND_NONE;
+            default:
+                return closedKind(onScreen);
         }
+    }
+
+    // A game in the background is closed silently, as any other app
+    private static int closedKind(boolean onScreen) {
+        return onScreen ? KIND_CLOSED : KIND_NONE;
     }
 
     // The reason, unless the description of the exit has it, and the stack of the main thread, the one an ANR is about
@@ -223,18 +233,26 @@ public final class GameExitCheck {
         ExitRecord record = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ? findExitRecord(context, session) : null;
         int kind;
         if (record != null) {
-            kind = kindOf(record.reason, record.status, record.importance, hasReport);
+            kind = kindOf(record.reason, record.status, session.onScreen, hasReport);
         } else {
-            kind = hasReport ? KIND_CRASH : KIND_NONE;
+            kind = kindOf(ApplicationExitInfo.REASON_UNKNOWN, 0, session.onScreen && !endedByReboot(session), hasReport);
         }
-        switch (kind) {
-            case KIND_NONE:
-                return null;
-            case KIND_LOW_MEMORY:
-                return new Result(kind, session.instanceId, null, null);
-            default:
-                return new Result(kind, session.instanceId, details(session, record), saveReport(fileEnvironment, session, record));
+        if (kind == KIND_NONE) {
+            return null;
         }
+        long freeStorage = new File(fileEnvironment.getEnderCoreDirPath()).getUsableSpace();
+        if (kind == KIND_CLOSED) {
+            boolean closedForMemory = session.lowMemory || record != null && record.reason == ApplicationExitInfo.REASON_LOW_MEMORY;
+            Shortage shortage = closedForMemory ? Shortage.MEMORY : Shortage.find(session.report, freeStorage);
+            return new Result(kind, shortage, session.instanceId, null, null);
+        }
+        String details = details(session, record);
+        Shortage shortage = Shortage.find(session.report + details, freeStorage);
+        return new Result(kind, shortage, session.instanceId, details, saveReport(fileEnvironment, session, record));
+    }
+
+    private static boolean endedByReboot(GameSessions.Session session) {
+        return session.started < System.currentTimeMillis() - SystemClock.elapsedRealtime();
     }
 
     @TargetApi(Build.VERSION_CODES.R)
@@ -256,7 +274,7 @@ public final class GameExitCheck {
                 }
                 int reason = reasonOf(info.getReason(), info.getStatus(), info.getDescription(),
                         ActivityManager.isLowMemoryKillReportSupported());
-                return new ExitRecord(reason, info.getStatus(), info.getImportance(), info.getDescription(), trace);
+                return new ExitRecord(reason, info.getStatus(), info.getDescription(), trace);
             }
             SystemClock.sleep(RECORD_WAIT_MS);
         }

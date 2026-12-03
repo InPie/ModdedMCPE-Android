@@ -6,11 +6,13 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <typeinfo>
 
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
@@ -27,6 +29,7 @@
 
 // Defined in endercore.cpp
 bool runs_in_native_bridge();
+extern void* g_mcpeHandle;
 
 // libunwind of the NDK, which comes without its header. Registers have their DWARF numbers there.
 extern "C" {
@@ -52,6 +55,8 @@ constexpr size_t kAddressDigits = sizeof(uintptr_t) * 2;
 constexpr size_t kThreadNameSize = 16;
 // Limit for the report and the dumps of the system and the game together
 constexpr unsigned kCrashSeconds = 20;
+// A process that can't get a block of this size has used up its addresses
+constexpr size_t kProbeSize = 16 << 20;
 
 // Formats text into a fixed buffer and writes it out with write(2). Everything the signal handler calls is
 // like that: no allocation, no stdio, no JNI.
@@ -144,6 +149,10 @@ struct sigaction g_gameActions[kSignalCount];
 struct sigaction g_xhookAction;
 bool g_callsSystem = false;
 bool g_callsGame = false;
+
+// From the C++ library of the game, which knows the exceptions that the game throws. 0.6 and 0.7.0 have only the first.
+void* (*g_exceptionGlobals)() = nullptr;
+const std::type_info* (*g_currentExceptionType)() = nullptr;
 
 // Static because signal stacks are small
 ReportWriter g_report;
@@ -298,6 +307,29 @@ void writeBacktrace(ReportWriter& out, const ucontext_t* context) {
     }
 }
 
+// Mangled type of the exception that the game didn't catch, like St9bad_alloc
+void writeException(ReportWriter& out) {
+    // In a thread that has never thrown anything the second function can allocate memory
+    if (g_exceptionGlobals == nullptr || g_currentExceptionType == nullptr || g_exceptionGlobals() == nullptr) {
+        return;
+    }
+    const std::type_info* type = g_currentExceptionType();
+    if (type != nullptr) {
+        out.text("exception ").text(type->name()).text("\n");
+    }
+}
+
+// Without memory a game can crash anywhere, usually on the null pointer it got instead of a block.
+// Shortage.java looks for these words.
+void writeMemoryShortage(ReportWriter& out) {
+    void* block = mmap(nullptr, kProbeSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (block != MAP_FAILED) {
+        munmap(block, kProbeSize);
+        return;
+    }
+    out.text("out of memory: no free block of ").decimal(kProbeSize >> 20).text(" MB\n");
+}
+
 void writeReport(ReportWriter& out, int signal, const siginfo_t* info, const ucontext_t* context) {
     out.text("signal ").decimal(signal).text(" (").text(signalName(signal)).text("), code ").decimal(info->si_code);
     // A signal sent by a process carries the sender instead of an address
@@ -307,6 +339,8 @@ void writeReport(ReportWriter& out, int signal, const siginfo_t* info, const uco
     char threadName[kThreadNameSize] = {};
     prctl(PR_GET_NAME, reinterpret_cast<unsigned long>(threadName));
     out.text("\nthread ").decimal(gettid()).text(" (").text(threadName).text(")\n");
+    writeException(out);
+    writeMemoryShortage(out);
     out.text("pc ");
     writeLocation(out, programCounter(context));
     if (linkRegister(context) != 0) {
@@ -417,6 +451,10 @@ Java_org_endercore_android_utils_CrashHandler_initNative(JNIEnv* env, jobject, j
     if (!g_report.isOpen()) {
         return JNI_FALSE;
     }
+
+    g_exceptionGlobals = reinterpret_cast<decltype(g_exceptionGlobals)>(dlsym(g_mcpeHandle, "__cxa_get_globals_fast"));
+    g_currentExceptionType = reinterpret_cast<decltype(g_currentExceptionType)>(
+            dlsym(g_mcpeHandle, "__cxa_current_exception_type"));
 
     // A native bridge can hang in both of them
     g_callsGame = !runs_in_native_bridge();

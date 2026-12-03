@@ -183,6 +183,7 @@
                 android:textSize="30sp"/>
 
             <TextView
+                android:id="@+id/textViewFatalSummary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/app_fatal_message_summary"
