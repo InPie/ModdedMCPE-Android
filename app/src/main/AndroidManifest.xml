@@ -35,8 +35,10 @@
             android:process=":crash"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/FullScreenTheme" />
+        <!-- Isn't recreated while it loads the game, which a process can do only once -->
         <activity
             android:name="me.effently.moddedmcpe.InitializingActivity"
+            android:configChanges="fontScale|keyboard|keyboardHidden|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
             android:process=":game"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/FullScreenTheme" />
